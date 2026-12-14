@@ -26,6 +26,12 @@ Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the 
 
 ---
 
+## For contributors
+
+Repository rules, build/test commands and the solver contract live in
+[`AGENTS.md`](AGENTS.md). The short version: pure Rust, `cargo test --locked --bins`,
+and never claim a solve without evidence.
+
 ## Core Highlights
 
 - **Pure Rust, Single Binary**: Compiles to one native executable (`molipanda`) with zero external runtime dependencies.
