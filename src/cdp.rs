@@ -618,9 +618,11 @@ impl BrowserController {
         Ok(())
     }
 
-    pub async fn reload_plain(&self) -> Result<()> {
+    pub async fn reload_plain(&self, ignore_cache: bool) -> Result<()> {
         let session = self.active_session().await?;
-        let _ = session.send("Page.reload", json!({})).await?;
+        let _ = session
+            .send("Page.reload", json!({ "ignoreCache": ignore_cache }))
+            .await?;
         let _ = self.wait_document_ready(8000).await;
         Ok(())
     }

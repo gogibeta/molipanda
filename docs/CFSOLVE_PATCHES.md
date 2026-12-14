@@ -24,7 +24,12 @@ molipanda solve https://100milionseek.top/signup --timeout 60 --json
 | `100milionseek.top/signup`, sitekey `0x4AAAAAAF90sonhEtKz99j2` | 3 | 3 × Turnstile token (`1.…`, 794 chars) |
 | `basescan.org` (Managed Challenge) | 2 | 2 × `cf_clearance` |
 | Via MoliPanda on the signup page | 2 | `solved: true`, `result: token`, **6 s** |
-| Managed pages via MoliPanda | 2 | clearance obtained, page still walled (TLS binding) |
+| Managed pages via MoliPanda | 4 sites | **real page titles in 7–11 s** |
+
+Managed-challenge fix: finalize against a *fresh* probe, set `cf_clearance` for
+`.registrable-domain`, align the profile UA, reload with `ignoreCache`, and wait
+for a non-wall title before claiming success. The cookie is bound to IP + UA, not
+to the TLS stack (verified with curl before the fix).
 
 End-to-end: the token was injected into the live form and submitted; the site
 issued an API key (`hms-ps9D…`). That is a completed production signup.

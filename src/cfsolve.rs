@@ -198,28 +198,70 @@ pub async fn attempt(
         return report;
     }
     if let Some(clearance) = outcome.clearance {
-        // A clearance cookie is bound to the identity that earned it. Without this
-        // override the reload fails the check for the browser's own User-Agent.
-        if let Ok(text) = std::fs::read_to_string(profile(&binary().unwrap_or_default()).unwrap_or_default()) {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                let headers = &json["transport"]["headers"];
-                let ua = headers
-                    .as_object()
-                    .and_then(|map| map.iter().find(|(k, _)| k.eq_ignore_ascii_case("user-agent")))
-                    .and_then(|(_, v)| v.as_str());
-                if let Some(ua) = ua {
-                    let platform = if ua.contains("iPhone") { "iPhone" } else if ua.contains("Android") { "Linux armv8l" } else { "Linux x86_64" };
-                    let _ = browser.set_user_agent_override(ua, platform).await;
+        // A clearance cookie is bound to the identity that earned it: IP, and the
+        // User-Agent string. Align the browser before installing the cookie.
+        if let Ok(profile_path) = profile(&binary().unwrap_or_default()).context("profile") {
+            if let Ok(text) = std::fs::read_to_string(profile_path) {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let headers = &json["transport"]["headers"];
+                    let ua = headers
+                        .as_object()
+                        .and_then(|map| map.iter().find(|(k, _)| k.eq_ignore_ascii_case("user-agent")))
+                        .and_then(|(_, v)| v.as_str());
+                    if let Some(ua) = ua {
+                        let platform = if ua.contains("iPhone") {
+                            "iPhone"
+                        } else if ua.contains("Android") {
+                            "Linux armv8l"
+                        } else {
+                            "Linux x86_64"
+                        };
+                        let _ = browser.set_user_agent_override(ua, platform).await;
+                    }
                 }
             }
         }
+        // Cloudflare sets the cookie for the registrable domain; a host-only
+        // cookie is not always sent on the following navigation.
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string));
+        let domain = host.as_deref().map(|h| format!(".{h}"));
         let _ = browser
-            .set_cookie("cf_clearance", &clearance, None, Some("/"), Some(url), Some(true), Some(true))
+            .set_cookie(
+                "cf_clearance",
+                &clearance,
+                domain.as_deref(),
+                Some("/"),
+                None,
+                Some(true),
+                Some(true),
+            )
             .await;
-        // The cookie only grants access on the next navigation, and the wall is
-        // still displayed in the current document.
-        let _ = browser.reload_plain().await;
-        report.solved = true;
+        // The wall is still the current document. A cache-bypassing reload with a
+        // short settle proves whether the cookie actually admits this engine.
+        let _ = browser.reload_plain(true).await;
+        // The wall is replaced only after the cleared document commits. Poll until
+        // the title stops looking like a challenge shell, so success is not
+        // reported from a half-navigated page.
+        let mut settled = false;
+        for _ in 0..18 {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            if let Ok(page) = browser.detect_challenge().await {
+                let title = page["title"].as_str().unwrap_or("").to_ascii_lowercase();
+                let wall = title.is_empty()
+                    || ["just a moment", "attention required", "checking your browser", "please wait"]
+                        .iter()
+                        .any(|needle| title.contains(needle));
+                let body = page["snippet"].as_str().unwrap_or("").to_ascii_lowercase();
+                if !wall && !body.contains("performing security verification") {
+                    report.title = page["title"].as_str().unwrap_or("").to_string();
+                    settled = true;
+                    break;
+                }
+            }
+        }
+        report.solved = settled;
         report.result = "clearance".to_string();
         report.clearance = Some(clearance);
         report.challenge = false;

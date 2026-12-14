@@ -680,6 +680,9 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
         }
     }
 
+    // cfsolve reloads the page after installing clearance. Finalize against a
+    // fresh observation, or a cleared page would still be judged by the old wall.
+    let live = probe(browser).await;
     finalize_report(report, &live)
 }
 

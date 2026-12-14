@@ -39,17 +39,31 @@ accepted a form; check the confirmation page or the saved record.
   script-only pages, blank documents, interstitials, visible widgets).
 - Ten-point detector now treats a long, non-dummy response token as answered.
 
-## Managed challenges (partial)
+## Managed challenges (working)
 
-`basescan.org` and `bscscan.com`: cfsolve obtains a valid `cf_clearance` in ~5 s,
-but Moli is still shown "Just a moment…" after the cookie is installed and the UA
-is aligned. The cookie is likely bound to the solver's TLS identity, which Moli's
-engine does not reproduce. Turnstile widgets (the signup path) are unaffected.
+Clearance now works **inside Moli**. The controller had two bugs, not the engine:
+
+1. It finalized against the observation taken *before* the reload, so a cleared
+   page was still judged by the old wall.
+2. The cookie was host-only and the User-Agent was not aligned, so Cloudflare
+   re-challenged. It is now set for `.domain`, the profile UA is applied, the
+   reload bypasses cache and polls until the title is a real page.
+
+| Site | Result | Time |
+|---|---|---|
+| basescan.org | `Base (ETH) Blockchain Explorer` | 7 s |
+| bscscan.com | `BNB Smart Chain (BNB) Blockchain Explorer` | 8 s |
+| tronscan.org | `TRONSCAN …` | 8 s |
+| glassdoor.com | `Glassdoor \| Reviews, Salaries …` | 11 s |
+| 100milionseek.top/signup | token → account created | 5–6 s |
+
+`molipanda fetch <url> --dump title` returns the real title after the automatic
+solve, so the agent can immediately act on the next page.
 
 ## Still open
 
 - [x] Validate a full signup end to end (confirmation + API key observed)
-- [ ] Managed-challenge cookies across engines (blocks basescan/bscscan)
+- [x] Managed-challenge clearance inside Moli (basescan, bscscan, tronscan, glassdoor)
 - [ ] Validate a full login end to end (form submit → confirmation) and
       confirm the agent does not resubmit after a human action.
 - [ ] Re-run hCaptcha / reCAPTCHA on owned test keys; the paid API tier is

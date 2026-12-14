@@ -16,3 +16,6 @@ An API credential appeared in earlier session commands -> Rotate the exposed cre
 A vendored solver copy can be stale while its own diagnostics sound precise -> Compare with upstream commits before designing fixes.
 cf_clearance still walled after cookie + UA alignment -> Clearance is bound to the solver's TLS identity, not just cookies and UA.
 A production form accepted an injected Turnstile token -> Token injection works; validate the site's confirmation, not the widget alone.
+Cleared page reported blocked -> Finalize against a fresh observation; never the probe taken before a backend reload.
+cf_clearance walled in Moli but not in curl -> Cookie is bound to IP+UA; set .domain, align UA, bypass cache, wait for a real title.
+Chrome-only engine fix assumed for managed challenges -> Diagnose with curl first; this was a controller bug.
