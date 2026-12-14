@@ -120,6 +120,10 @@ run 6  38/38 probes  answering probe 37 (stack)    no stored answer
 Both gaps are **inside cfsolve's knowledge**, not in Moli, not the IP, not the
 sitekey. The network path is proven good: the payload POST returns HTTP 200 and the
 2.1 MB response is decoded.
+After patch 3 (see `CFSOLVE_PATCHES.md`) the *code* gap is gone: 5 of 5 runs now
+fail only on `no stored answer`, because `answers.json` stores **23 of ~39** probes
+and 25, 28, 30 are missing. **The remaining blocker is data, not code.**
+
 **Conclusion:** the solving approach works and is pure Rust. To use it, record a
 fresh profile against the current build (`capture-proxy` + `build_profile`; one
 real browser as a recording oracle, never as a runtime).

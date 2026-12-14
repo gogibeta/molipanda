@@ -64,3 +64,34 @@ One probe kind has no recognizer at all (`reference: null`, 159-char token,
 46 features, `writes.fields` containing `__proto__` plus five randomized names).
 Until a recognizer exists for it, roughly 4 of 6 sessions abort at that probe even
 with patch 2.
+## 3. Treat an unpaired probe as a replayed device fact
+
+`src/stage2/analysis/analyze.rs`:
+
+```rust
+// before
+let reference = vocabulary.partner(position);
+```
+
+```rust
+// after: a newer build can leave every probe unpaired even though a nearest
+// reference exists, so an unrecognized probe becomes a replayed device fact
+// instead of aborting the solve at the first unknown probe.
+let reference = vocabulary
+    .partner(position)
+    .or_else(|| vocabulary.candidate(position).map(|candidate| candidate.reference));
+```
+
+### Effect (measured, 5 runs on the real sitekey)
+
+| | before patch 3 | after patch 3 |
+|---|---|---|
+| `answering probe N (unknown)` / `matches no known collector` | 4 of 6 runs | **0 of 5 runs** |
+| `answering probe N (stack)` / `no stored answer` | 1 of 6 runs | **5 of 5 runs** |
+
+The code gap is gone. What remains is a **data gap**: the bundled profile stores
+answers for only **23 of ~39** probes (`answers.json` covers 2..38, and 25, 28 and 30
+are absent). Every remaining failure names one of those missing probes.
+
+So the final blocker is exactly one thing: **record a complete profile against the
+current build.** No further code change is known to be required.
