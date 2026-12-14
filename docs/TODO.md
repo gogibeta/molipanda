@@ -25,7 +25,10 @@ token. Until this command returns a real token, nothing is solved.
       `performance.memory`, `chrome.runtime`, plugin/mime arrays. Anything identical between
       two different families/engines is a tell.
 
-## P0.5 — record a fresh cfsolve profile (highest value right now)
+## P0.5 — finish the cfsolve path (highest value right now)
+
+- [ ] **Add a collector for the 46-feature probe** (`reference: null`, 159-char token).
+      Dominant failure (4 of 6 runs) and a code gap, not a profile gap.
 
 - [ ] Capture with `capture-proxy` from a real browser, then
       `build_profile <capture.json> > answers.json` beside a device profile.

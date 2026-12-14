@@ -95,11 +95,31 @@ Error: answering probe 33 (unknown)
   probe 33 matches no known collector
 ```
 
-The probe numbers change every run, and the bundled `safari-26-ios` profile was
-recorded against an **older challenge build**, so its stored answers no longer
-align. The Cloudflare *test* sitekey fails the same way, which proves this is not
-an IP or real-sitekey problem — it is a **stale profile**.
+The probe numbers change every run, and there are **two distinct gaps**:
 
+1. **One unimplemented probe kind (dominant, ~4 of 6 runs).** The probe reports
+   `reference: null`, a 159-char token and **46 features**, so it maps to nothing in
+   cfsolve's reference catalog and gets `operation: null` — no collector exists.
+   Its index is randomised per session (seen at 12, 18, 25, 32), which is why the
+   error moves around.
+2. **Stale stored answers (the rest).** Stack/replay probes need the recorded answer
+   for that probe; the bundled `safari-26-ios` profile was recorded against an older
+   build, so alignment tops out at 0.50 confidence and the answer is missing.
+
+Measured over 6 attempts on the real sitekey:
+
+```
+run 1  38/37 probes  answering probe 25 (unknown)  no known collector
+run 2  38/37 probes  answering probe 12 (unknown)  no known collector
+run 3  --            sending the challenge POST   (transient network)
+run 4  39/38 probes  answering probe 32 (unknown)  no known collector
+run 5  39/38 probes  answering probe 18 (unknown)  no known collector
+run 6  38/38 probes  answering probe 37 (stack)    no stored answer
+```
+
+Both gaps are **inside cfsolve's knowledge**, not in Moli, not the IP, not the
+sitekey. The network path is proven good: the payload POST returns HTTP 200 and the
+2.1 MB response is decoded.
 **Conclusion:** the solving approach works and is pure Rust. To use it, record a
 fresh profile against the current build (`capture-proxy` + `build_profile`; one
 real browser as a recording oracle, never as a runtime).

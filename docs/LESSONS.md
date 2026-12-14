@@ -5,3 +5,4 @@ Connectivity changes without a change in outcome -> Do not label connectivity th
 Serena reports no active project -> Activate the workspace path before symbol queries.
 cfsolve failed on a probe with 'no stored answer' -> The recorded profile is stale; re-record it, do not blame the IP or sitekey.
 A vendored crate from a zip can be missing files its Cargo.toml include list drops -> Restore build/ from crates.io before debugging the source.
+cfsolve 'probe N matches no known collector' with reference=null and 46 features -> One unimplemented probe kind; its index is random per session, so do not chase the number.
