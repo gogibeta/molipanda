@@ -114,10 +114,17 @@ impl MoliProcess {
             .arg("--log-level")
             .arg("warn");
 
-        let realtime = cfg.headed
-            || std::env::var("MOLIPANDA_REALTIME")
-                .map(|v| v != "0")
-                .unwrap_or(false);
+        // Realtime layout is required for cross-origin challenge frames: in
+        // lazy mode Cloudflare's shadow-DOM iframe has a 0x0 layout box and its
+        // Turnstile widget never emits a token. Opt out with MOLIPANDA_REALTIME=0
+        // (or force lazy with MOLIPANDA_LAZY=1).
+        let realtime = !std::env::var("MOLIPANDA_LAZY")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+            && (cfg.headed
+                || std::env::var("MOLIPANDA_REALTIME")
+                    .map(|v| v != "0")
+                    .unwrap_or(true));
         if realtime {
             cmd.arg("--realtime")
                 .arg("--resource")

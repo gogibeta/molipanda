@@ -37,7 +37,7 @@ three fixes are recorded in `MOLI_ENGINE_PATCH.md`.
 | URL | Result |
 | :--- | :--- |
 | nowsecure.nl | real page, native, ~4 s |
-| 2captcha.com/demo/cloudflare-turnstile | page loaded, token capture still flaky in Moli's widget iframe |
+| 2captcha.com/demo/cloudflare-turnstile | **token `XXXX.DUMMY.TOKEN.XXXX`**, native Moli, ~1.4 s |
 | basescan.org | `cf_clearance` obtained, ~5 s |
 | bscscan.com | `cf_clearance` obtained |
 | tronscan.org | `cf_clearance` obtained, page may still show interstitial |

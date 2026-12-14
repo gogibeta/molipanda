@@ -228,6 +228,15 @@ What the engine patch fixes (these were the real blockers behind the endless
 - **WebGL defaults.** Moli returned empty `UNMASKED_VENDOR_WEBGL` /
   `UNMASKED_RENDERER_WEBGL` in child frames. The patched engine returns the real
   Linux SwiftShader strings by default.
+- **Real canvas text.** Stock Moli draws `canvas.fillText` with an 8×8 bitmap
+  font. The patched engine embeds Liberation Sans and rasterizes real glyphs
+  with `ab_glyph`/antialiasing (canvas fingerprint 842 → 3,658 bytes).
+- **Chrome-like TLS/HTTP2 ordering.** Chrome's TLS 1.2/1.3 cipher order and
+  `X25519:P-256:P-384` curves are set on libcurl (disable with `MOLI_CHROME_TLS=0`).
+- **Realtime layout.** `--lazy` gives Cloudflare's shadow-DOM iframe a 0×0 box,
+  so Turnstile never emits a token. MoliPanda uses `--realtime` by default now
+  (`MOLIPANDA_REALTIME=0` opts out). This is what made the 2captcha widget produce
+  `XXXX.DUMMY.TOKEN.XXXX` natively in ~1.4 s.
 
 The solver itself is `src/solver.rs`: it enumerates frames with
 `Page.getFrameTree`, pierces **closed shadow roots** with

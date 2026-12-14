@@ -130,8 +130,20 @@ const PROBE_JS: &str = r#"(() => {
   const altcha = usable(altchaField && altchaField.value);
   const frcField = document.querySelector('input[name="frc-captcha-response"], input[name="frc-captcha-solution"]');
   const friendly = usable(frcField && frcField.value);
+  const hField = document.querySelector('input[name="h-captcha-response"], textarea[name="h-captcha-response"]');
+  let hToken = usable(hField && hField.value);
+  if (!hToken && window.hcaptcha && typeof window.hcaptcha.getResponse === 'function') {
+    try { hToken = usable(window.hcaptcha.getResponse()); } catch (_) {}
+  }
+  const gField = document.querySelector('input[name="g-recaptcha-response"], textarea[name="g-recaptcha-response"]');
+  let gToken = usable(gField && gField.value);
+  if (!gToken && window.grecaptcha && typeof window.grecaptcha.getResponse === 'function') {
+    try { gToken = usable(window.grecaptcha.getResponse()); } catch (_) {}
+  }
   if (!token && altcha) token = altcha;
   if (!token && friendly) token = friendly;
+  if (!token && hToken) token = hToken;
+  if (!token && gToken) token = gToken;
 
   const sitekeyEl = document.querySelector('[data-sitekey]');
   const sitekey = sitekeyEl ? (sitekeyEl.getAttribute('data-sitekey') || '') : '';
@@ -522,7 +534,7 @@ async fn click_page_widget(browser: &BrowserController) -> bool {
     }
     let _ = browser
         .eval(
-            r#"(() => { const e = document.querySelector('.cf-turnstile[data-sitekey], [data-sitekey], .cf-turnstile, .frc-captcha, altcha-widget'); if (e) { try { e.click(); } catch (_) {} } return true; })()"#,
+            r#"(() => { const e = document.querySelector('.cf-turnstile[data-sitekey], [data-sitekey], .cf-turnstile, .h-captcha, .g-recaptcha, .frc-captcha, altcha-widget'); if (e) { try { e.click(); } catch (_) {} } return true; })()"#,
         )
         .await;
     true
@@ -673,6 +685,10 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
             if now.duration_since(since) > Duration::from_millis(1500) {
                 if !recovery_attempted && !start_url.is_empty() {
                     recovery_attempted = true;
+                    // A failed non-interactive attempt leaves a retry marker
+                    // that makes Cloudflare challenge the next request again.
+                    let _ = browser.delete_cookie("cf_chl_rc_ni", None).await;
+                    let _ = browser.delete_cookie("cf_chl_2", None).await;
                     let _ = navigate_raw(browser, &start_url).await;
                     tokio::time::sleep(Duration::from_millis(900)).await;
                     continue;

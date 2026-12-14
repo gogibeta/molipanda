@@ -1549,6 +1549,18 @@ impl BrowserController {
         Ok(())
     }
 
+    pub async fn delete_cookie(&self, name: &str, domain: Option<&str>) -> Result<()> {
+        let session = self.active_session().await?;
+        let mut params = json!({ "name": name });
+        if let Some(d) = domain {
+            if !d.is_empty() {
+                params["domain"] = json!(d);
+            }
+        }
+        let _ = session.send("Network.deleteCookies", params).await;
+        Ok(())
+    }
+
     pub async fn clear_cookies(&self) -> Result<()> {
         let session = self.active_session().await?;
         let _ = session.send("Network.clearBrowserCookies", json!({})).await;
