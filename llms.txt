@@ -1,6 +1,6 @@
 # MoliPanda (`v0.4.3`) — Complete LLM & AI Agent Reference
 
-> MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (37 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
+> MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
 
 ## Core Capabilities Summary
 
@@ -22,6 +22,7 @@
   - `network_body`: On-demand bounded response body (up to 16 KB for captured `mp_*` XHR/Fetch requests, or CDP `Network.getResponseBody`).
   - `performance_metrics`: DCL, Load, FP, FCP, DOM node count, resource count, JS heap MB.
   - `clear_devtools`: Reset Console and Network buffers.
+- **Automatic Cloudflare / Turnstile Solver**: solves challenges on page open (goto/new_tab/reload/fetch/agent) with a native CDP click + token/`cf_clearance` path; when Moli's engine cannot finish a non-interactive proof it falls back to a headed Chrome/Chromium sidecar that returns the token (injected into the page) or the real page. Zero cost on ordinary pages; `--no-auto-solve`, `MOLIPANDA_SIDECAR=0` disable it.
 - **Human-in-the-Loop (HITL) Challenge Handoff**:
   - `detect_challenge`: Identifies verification/CAPTCHA screens (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry) and Turnstile token state.
   - `wait_for_challenge_clear`: Pauses until the human completes verification in the Headed UI (auto-polls every 1s–1.2s) or clicks **I've Solved It — Resume** (`resume_agent`). Auto-saves cookies if `MOLIPANDA_COOKIE_JAR` is set.
@@ -40,10 +41,10 @@
 3. **API / GraphQL Extraction**: Call `clear_devtools()`, `goto(url)`, `network_log(filter="api", limit=30)`, pick a `request_id` (e.g. `mp_3`), and call `network_body(request_id="mp_3", max_chars=8000)`.
 4. **Debugging Broken Pages**: Call `console_logs(level="error", limit=20)` and `network_log(filter="error", limit=20)` and `performance_metrics()`.
 5. **Interactive Actions**: Call `tree()`, identify `[@id]` (e.g. `@5`), then `click(target="@5")` or `fill(target="@5", value="...")`.
-6. **Handling Verification Screens (HITL)**: If `detect_challenge().detected == true`, call `wait_for_challenge_clear(timeout_secs=120)` so the user can complete verification in the Headed UI (`headed_info()`) and your agent resumes cleanly.
+6. **Handling Verification Screens**: First call `solve_challenge(timeout_secs=45)`. If it returns `solved: false`, call `wait_for_challenge_clear(timeout_secs=120)` so the user can complete verification in the Headed UI (`headed_info()`).
 7. **Multi-Tab Parallelism**: Use `new_tab(url)`, `list_tabs()`, `switch_tab(target)`, and `close_tab(target)`. Never pass empty string `""` as `target` (rejected).
 
-## Complete MCP Tool Schemas (37 Tools, Protocol `2024-11-05`)
+## Complete MCP Tool Schemas (38 Tools, Protocol `2024-11-05`)
 
 Transport:
 - stdio: `molipanda mcp [--headed] [--ui-port 9228] [--profile-dir <DIR>] [--tools <csv>]`
@@ -88,22 +89,24 @@ Exact tool list and argument schemas:
 35. `decide` — `{ "questions": object (required), "state"?: string, "with_screenshot"?: boolean }` -> System-1 decision probabilities JSON
 36. `headed_info` — `{}` -> `{ "headed_url": string|null, "engine": string }`
 37. `session_list` — `{}` -> map of HTTP MCP `session_id -> tab_id`
+38. `solve_challenge` — `{ "timeout_secs"?: integer (default 45) }` -> `{ "solve": { "solved", "result", "captcha", "token", "clearance", "clicks", "title", "error" }, "challenge": object|null }`
 
 ## CLI Subcommands & Global Flags
 
 Global flags:
-`--moli-bin <PATH>`, `--headed`, `--ui-port <PORT=9228>`, `--ui-host <HOST=127.0.0.1>`, `--no-stealth`, `-P/--profile-dir <DIR>`, `--proxy <URL>`, `--cookie-file <PATH>`, `--cookie-jar <PATH>`, `--user-agent <UA>`, `--resources`, `--provider <NAME>`, `--model <MODEL>`, `--base-url <URL>`, `--confidence-threshold <F64=0.45>`.
+`--moli-bin <PATH>`, `--headed`, `--ui-port <PORT=9228>`, `--ui-host <HOST=127.0.0.1>`, `--no-stealth`, `-P/--profile-dir <DIR>`, `--proxy <URL>`, `--cookie-file <PATH>`, `--cookie-jar <PATH>`, `--user-agent <UA>`, `--resources`, `--provider <NAME>`, `--model <MODEL>`, `--base-url <URL>`, `--confidence-threshold <F64=0.45>`, `--no-auto-solve`, `--solver-timeout <SECS=45>`, `--solver-clicks <N=8>`.
 
 Subcommands:
 - `molipanda agent [--task "<TEXT>"] [--no-llm] [--save <PATH>] [--max-steps 20]`
 - `molipanda run <SCRIPT.ms.json>`
 - `molipanda mcp [--port <PORT>] [--host 127.0.0.1] [--tools <csv>]`
 - `molipanda serve [--port 9222]`
-- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]`
+- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]` (auto-solves on open)
+- `molipanda solve <URL> [--timeout <SECS>] [--json]`
 - `molipanda doctor`
 
 Interactive Slash Commands (REPL & Headed UI prompt box):
-`/goto`, `/back`, `/forward`, `/reload`, `/tree`, `/md`, `/markdown`, `/click`, `/fill`, `/type`, `/key`, `/scroll`, `/eval`, `/tabs`, `/newtab`, `/switch`, `/closetab`, `/cookies`, `/setcookie`, `/clearcookies`, `/savecookies`, `/loadcookies`, `/screenshot`, `/console`, `/network`, `/perf`, `/challenge`, `/engine`, `/headed`, `/headless`, `/save`, `/history`, `/help`, `/quit`.
+`/goto`, `/back`, `/forward`, `/reload`, `/tree`, `/md`, `/markdown`, `/click`, `/fill`, `/type`, `/key`, `/scroll`, `/eval`, `/tabs`, `/newtab`, `/switch`, `/closetab`, `/cookies`, `/setcookie`, `/clearcookies`, `/savecookies`, `/loadcookies`, `/screenshot`, `/console`, `/network`, `/perf`, `/challenge`, `/solve [secs]`, `/engine`, `/headed`, `/headless`, `/save`, `/history`, `/help`, `/quit`.
 
 ## Environment Variables
 
@@ -115,6 +118,9 @@ Interactive Slash Commands (REPL & Headed UI prompt box):
 - `OPENROUTER_API_KEY` — OpenRouter (LLM or `openrouter-drex` / `openrouter-jev`)
 - `ANTHROPIC_API_KEY` — Anthropic Claude
 - `MOLIPANDA_HITL_TIMEOUT_SECS` — HITL challenge wait timeout in seconds (default `180`)
+- `MOLIPANDA_AUTO_SOLVE` — `0` disables automatic challenge solving
+- `MOLIPANDA_SOLVER_TIMEOUT_SECS` / `MOLIPANDA_SOLVER_CLICKS` — native solver budget
+- `MOLIPANDA_SIDECAR` / `MOLIPANDA_CHROME_BIN` / `MOLIPANDA_SIDECAR_PROFILE` / `MOLIPANDA_SIDECAR_CLEAN` — headed-Chromium fallback controls
 - `MOLIPANDA_COOKIE_JAR` — Auto-save cookies path after human clears a verification screen
 
 ## MoliScript (`.ms.json`) Format

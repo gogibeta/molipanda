@@ -8,6 +8,13 @@
 pub const STEALTH_INIT_SCRIPT: &str = r#"
 (() => {
   if (window.__mp_stealth_applied) return;
+  // Replaced by MoliProcess with the real host OS (linux / macos / windows).
+  const TARGET_OS = '__MP_TARGET_OS__';
+  const IS_LINUX = TARGET_OS === 'linux';
+  const IS_MAC = TARGET_OS === 'macos';
+  const PLATFORM_NAME = IS_LINUX ? 'Linux' : (IS_MAC ? 'macOS' : 'Windows');
+  const PLATFORM_STR = IS_LINUX ? 'Linux x86_64' : (IS_MAC ? 'MacIntel' : 'Win32');
+  const PLATFORM_VERSION = IS_LINUX ? '6.8.0' : (IS_MAC ? '14.0.0' : '19.0.0');
   Object.defineProperty(window, '__mp_stealth_applied', { value: true, enumerable: false });
 
   const nativeToString = Function.prototype.toString;
@@ -38,31 +45,43 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     });
   } catch (_) {}
 
-  // 2. Realistic navigator.userAgentData matching Chrome 156 on Windows
+  // 2. navigator.platform and userAgentData must agree with the User-Agent
+  // and with the real host OS. A Windows UA on Linux (or the reverse) is one of
+  // the strongest Cloudflare challenge triggers.
   try {
-    if (!navigator.userAgentData) {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      get: maskFn(() => PLATFORM_STR, 'get platform'),
+      configurable: true,
+    });
+  } catch (_) {}
+
+  try {
+    // Always replace the engine's hard-coded UA-CH (Moli advertises a future
+    // Chrome 156, which Cloudflare treats as suspicious) with the current 154
+    // set that matches the User-Agent.
+    if (true) {
       const brands = [
-        { brand: 'Chromium', version: '156' },
-        { brand: 'Google Chrome', version: '156' },
+        { brand: 'Chromium', version: '154' },
+        { brand: 'Google Chrome', version: '154' },
         { brand: 'Not-A.Brand', version: '99' }
       ];
       const fullVersionList = [
-        { brand: 'Chromium', version: '156.0.8078.74' },
-        { brand: 'Google Chrome', version: '156.0.8078.74' },
+        { brand: 'Chromium', version: '154.0.0.0' },
+        { brand: 'Google Chrome', version: '154.0.0.0' },
         { brand: 'Not-A.Brand', version: '99.0.0.0' }
       ];
       const uaData = {
         brands,
         mobile: false,
-        platform: 'Windows',
+        platform: PLATFORM_NAME,
         getHighEntropyValues: maskFn(async (hints) => {
-          const out = { brands, mobile: false, platform: 'Windows' };
+          const out = { brands, mobile: false, platform: PLATFORM_NAME };
           const all = {
             architecture: 'x86',
             bitness: '64',
             model: '',
-            platformVersion: '15.0.0',
-            uaFullVersion: '156.0.8078.74',
+            platformVersion: PLATFORM_VERSION,
+            uaFullVersion: '154.0.0.0',
             fullVersionList,
             wow64: false,
             formFactors: ['Desktop']
@@ -72,12 +91,18 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
           }
           return out;
         }, 'getHighEntropyValues'),
-        toJSON: maskFn(() => ({ brands, mobile: false, platform: 'Windows' }), 'toJSON')
+        toJSON: maskFn(() => ({ brands, mobile: false, platform: PLATFORM_NAME }), 'toJSON')
       };
-      Object.defineProperty(Navigator.prototype, 'userAgentData', {
-        get: maskFn(() => uaData, 'get userAgentData'),
-        configurable: true,
-      });
+      try {
+        Object.defineProperty(Navigator.prototype, 'userAgentData', {
+          get: maskFn(() => uaData, 'get userAgentData'),
+          configurable: true,
+        });
+      } catch (_) {
+        Object.defineProperty(navigator, 'userAgentData', {
+          value: uaData, configurable: true,
+        });
+      }
     }
   } catch (_) {}
 
@@ -99,12 +124,19 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
 
   // 4. WebGL UNMASKED_VENDOR_WEBGL / UNMASKED_RENDERER_WEBGL spoofing
   try {
-    const VENDOR = 'Google Inc. (Intel)';
-    const RENDERER = 'ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)';
+    const VENDOR = IS_LINUX ? 'Google Inc. (Google)' : 'Google Inc. (Intel)';
+    const RENDERER = IS_LINUX
+      ? 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)'
+      : 'ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)';
     const patchWebGL = (proto) => {
       if (!proto || !proto.getParameter) return;
       const origGetParam = proto.getParameter;
       proto.getParameter = maskFn(function getParameter(param) {
+        // 0x1F00 VENDOR / 0x1F01 RENDERER are the non-debug strings every real
+        // Chromium returns; leaving them empty while spoofing only the debug
+        // ones is a strong headless tell.
+        if (param === 0x1F00) return 'WebKit';
+        if (param === 0x1F01) return 'WebKit WebGL';
         if (param === 37445) return VENDOR;
         if (param === 37446) return RENDERER;
         return origGetParam.call(this, param);
@@ -129,7 +161,7 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
   // 5. Realistic screen.availHeight (account for Windows taskbar)
   try {
     if (window.screen && window.screen.height > 100 && window.screen.availHeight === window.screen.height) {
-      const targetAvail = window.screen.height - 40;
+      const targetAvail = window.screen.height - (IS_LINUX ? 27 : 40);
       Object.defineProperty(Screen.prototype, 'availHeight', {
         get: maskFn(() => targetAvail, 'get availHeight'),
         configurable: true,
@@ -175,7 +207,8 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     }
   } catch (_) {}
 
-  // 8. Ensure window.chrome runtime stub exists
+  // 8. Ensure window.chrome runtime stub exists, even when the engine already
+  // exposes a partial chrome object (Moli currently has loadTimes/csi/app only).
   try {
     if (!window.chrome) {
       Object.defineProperty(window, 'chrome', {
@@ -187,6 +220,40 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
         },
         configurable: true,
         writable: true
+      });
+    } else if (!window.chrome.runtime) {
+      try { window.chrome.runtime = {}; } catch (_) {
+        Object.defineProperty(window.chrome, 'runtime', { value: {}, configurable: true });
+      }
+    }
+  } catch (_) {}
+
+  // 8b. Real Chrome exposes mimeTypes and a PDF viewer flag.
+  try {
+    if (navigator.mimeTypes && navigator.mimeTypes.length === 0) {
+      const fakeMimes = [
+        { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format', enabledPlugin: null },
+        { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format', enabledPlugin: null }
+      ];
+      Object.defineProperty(Navigator.prototype, 'mimeTypes', {
+        get: maskFn(() => fakeMimes, 'get mimeTypes'),
+        configurable: true,
+      });
+    }
+    if (navigator.pdfViewerEnabled === undefined) {
+      Object.defineProperty(Navigator.prototype, 'pdfViewerEnabled', {
+        get: maskFn(() => true, 'get pdfViewerEnabled'),
+        configurable: true,
+      });
+    }
+  } catch (_) {}
+
+  // 8c. Window geometry consistent with the taskbar-adjusted screen.
+  try {
+    if (window.outerHeight === window.screen.height) {
+      Object.defineProperty(window, 'outerHeight', {
+        get: maskFn(() => window.screen.availHeight, 'get outerHeight'),
+        configurable: true,
       });
     }
   } catch (_) {}
@@ -250,4 +317,11 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
 })();
 "#;
 
-pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.74 Safari/537.36";
+#[cfg(target_os = "linux")]
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
+
+#[cfg(target_os = "macos")]
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
+
+#[cfg(target_os = "windows")]
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";

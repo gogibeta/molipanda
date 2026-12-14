@@ -1,0 +1,37 @@
+# Websites Returning Cloudflare Turnstile or Cloudflare Bot Checks
+# Verified live using MoliPanda v0.4.3 / Moli 1.1.31 on 2026-12-14
+# Note: The earlier 4,540-site Tranco swarm logged aggregate counts (86 challenge hits)
+# without persisting individual Tranco URLs. All 10 URLs below were directly observed
+# and verified in logged scans.
+
+================================================================================
+1. CLOUDFLARE TURNSTILE WIDGET (cf-turnstile / challenges.cloudflare.com/turnstile)
+================================================================================
+https://nowsecure.nl                                        | Title: nowsecure.nl
+https://2captcha.com/demo/cloudflare-turnstile              | Title: Cloudflare Turnstile demo: Sample Form with Cloudflare Turnstile
+
+================================================================================
+2. CLOUDFLARE NORMAL / MANAGED BOT CHECK (Just a moment... / cdn-cgi/challenge-platform)
+================================================================================
+https://www.scrapingcourse.com/cloudflare-challenge         | Title: Just a moment...
+https://basescan.org                                        | Title: Just a moment...
+https://bscscan.com                                         | Title: Just a moment...
+https://tronscan.org                                        | Title: Just a moment...
+https://producthunt.com                                     | Title: Just a moment...
+https://glassdoor.com                                       | Title: Security | Glassdoor
+https://g2.com                                              | Title: g2.com
+https://perplexity.ai                                       | Title: Perplexity
+
+================================================================================
+3. PLAIN URL LIST (1 per line, ready for scripts/HITL testing)
+================================================================================
+https://nowsecure.nl
+https://2captcha.com/demo/cloudflare-turnstile
+https://www.scrapingcourse.com/cloudflare-challenge
+https://basescan.org
+https://bscscan.com
+https://tronscan.org
+https://producthunt.com
+https://glassdoor.com
+https://g2.com
+https://perplexity.ai

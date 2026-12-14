@@ -114,7 +114,11 @@ impl MoliProcess {
             .arg("--log-level")
             .arg("warn");
 
-        if cfg.headed {
+        let realtime = cfg.headed
+            || std::env::var("MOLIPANDA_REALTIME")
+                .map(|v| v != "0")
+                .unwrap_or(false);
+        if realtime {
             cmd.arg("--realtime")
                 .arg("--resource")
                 .arg("--screencast-interval-ms")
@@ -127,6 +131,18 @@ impl MoliProcess {
             if cfg.load_resources {
                 cmd.arg("--resource");
             }
+        }
+        if std::env::var("MOLIPANDA_DISABLE_WEB_SECURITY")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+        {
+            cmd.arg("--disable-web-security");
+        }
+        if std::env::var("MOLIPANDA_DISABLE_SUBFRAMES")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+        {
+            cmd.arg("--disable-subframes");
         }
 
         if let Some(ref prof) = cfg.profile_dir {
@@ -161,7 +177,8 @@ impl MoliProcess {
         let mut stealth_script_path = None;
         if cfg.stealth {
             let tmp_path = std::env::temp_dir().join(format!("molipanda_stealth_{}.js", port));
-            std::fs::write(&tmp_path, STEALTH_INIT_SCRIPT)
+            let script = STEALTH_INIT_SCRIPT.replace("__MP_TARGET_OS__", std::env::consts::OS);
+            std::fs::write(&tmp_path, script)
                 .context("Failed to write stealth init script")?;
             cmd.arg("--document-start-script-file").arg(&tmp_path);
             stealth_script_path = Some(tmp_path);

@@ -64,6 +64,21 @@ if ! command -v moli >/dev/null 2>&1 && [ ! -x "${INSTALL_DIR}/moli" ]; then
   curl -fsSL https://moli.sh/install.sh | bash || echo "Note: Install Moli manually from https://github.com/lexmount/moli"
 fi
 
+# Optional headed-Chromium sidecar: used only for the rare Cloudflare challenge
+# that Moli's native engine cannot finish. The solver works without it (native
+# CDP path), so a failed install is never fatal.
+if [ "${OS}" = "linux" ]; then
+  if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      SUDO=""
+      if [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
+      echo "==> Installing optional challenge-solver sidecar (chromium + xvfb)..."
+      ${SUDO} apt-get update -qq >/dev/null 2>&1 || true
+      ${SUDO} apt-get install -y chromium xvfb >/dev/null 2>&1 || echo "Note: install chromium + xvfb for the optional sidecar"
+    fi
+  fi
+fi
+
 echo ""
 echo "Done! Make sure ${INSTALL_DIR} is in your PATH:"
 echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""

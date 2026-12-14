@@ -131,6 +131,12 @@ impl McpServer {
                 &[],
             ),
             tool_def("session_list", "List active HTTP MCP sessions", json!({}), &[]),
+            tool_def(
+                "solve_challenge",
+                "Automatically solve a Cloudflare Turnstile / Managed Challenge in the live browser (clicks the widget, reads the token or cf_clearance). Returns solved, result, captcha, token, clearance, clicks.",
+                json!({ "timeout_secs": { "type": "integer", "description": "Max seconds to keep trying (default 45)" } }),
+                &[],
+            ),
         ];
 
         match &self.allowed_tools {
@@ -449,6 +455,16 @@ impl McpServer {
             "detect_challenge" => {
                 let v = browser.detect_challenge().await?;
                 Ok(serde_json::to_string_pretty(&v)?)
+            }
+            "solve_challenge" => {
+                let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(45);
+                let opts = crate::solver::SolveOptions {
+                    timeout: std::time::Duration::from_secs(timeout_secs.max(5)),
+                    ..Default::default()
+                };
+                let res = crate::solver::solve_if_needed(browser, &opts).await;
+                let ch = browser.detect_challenge().await.ok();
+                Ok(json!({ "solve": res, "challenge": ch }).to_string())
             }
             "wait_for_challenge_clear" => {
                 let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(120);

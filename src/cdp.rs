@@ -305,6 +305,7 @@ impl CdpSession {
         let _ = session.send("Runtime.enable", json!({})).await;
         let _ = session.send("Log.enable", json!({})).await;
         let _ = session.send("Network.enable", json!({})).await;
+        let _ = session.send("DOM.enable", json!({})).await;
 
         Ok(session)
     }
@@ -476,6 +477,10 @@ impl BrowserController {
         if target_url != "about:blank" {
             // Give initial page a moment to settle
             let _ = self.wait_document_ready(8000).await;
+            if crate::solver::auto_solve_enabled() {
+                let opts = crate::solver::SolveOptions::from_env();
+                let _ = crate::solver::solve_if_needed(self, &opts).await;
+            }
         }
         Ok(tab)
     }
@@ -564,6 +569,12 @@ impl BrowserController {
         }
         // Small settle delay for post-load JS hydration
         tokio::time::sleep(Duration::from_millis(200)).await;
+        // A challenge is only worth answering when a page was actually opened.
+        // This is a no-op on ordinary pages (one cheap probe).
+        if crate::solver::auto_solve_enabled() {
+            let opts = crate::solver::SolveOptions::from_env();
+            let _ = crate::solver::solve_if_needed(self, &opts).await;
+        }
         Ok(res)
     }
 
@@ -596,6 +607,10 @@ impl BrowserController {
         let session = self.active_session().await?;
         let _ = session.send("Page.reload", json!({})).await?;
         let _ = self.wait_document_ready(8000).await;
+        if crate::solver::auto_solve_enabled() {
+            let opts = crate::solver::SolveOptions::from_env();
+            let _ = crate::solver::solve_if_needed(self, &opts).await;
+        }
         Ok(())
     }
 
@@ -877,6 +892,9 @@ impl BrowserController {
 
     pub async fn mouse_click(&self, x: f64, y: f64, button: &str) -> Result<()> {
         let session = self.active_session().await?;
+        // Moli's CDP input endpoints take integer viewport pixels.
+        let x = x.round();
+        let y = y.round();
         let btn = match button {
             "right" => "right",
             "middle" => "middle",

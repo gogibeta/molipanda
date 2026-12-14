@@ -1,8 +1,8 @@
 # MoliPanda (`v0.4.3`)
 
-**MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (37 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
+**MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
-Zero Node.js. Zero Python. Zero Chromium/Playwright bloat. Single compiled binary (~5.5 MB), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
+Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — an optional system Chrome is used **only** when a challenge needs its headed engine. Single compiled binary (~5.7 MB), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
 
 ---
 
@@ -16,13 +16,14 @@ Zero Node.js. Zero Python. Zero Chromium/Playwright bloat. Single compiled binar
 6. [AI & Decision Engines (Drex, Jev, WebJev, LLMs & Zero-AI)](#ai--decision-engines-drex-jev-webjev-llms--zero-ai)
 7. [Token-Efficiency & Speed Engineering](#token-efficiency--speed-engineering)
 8. [Built-in DevTools (Console, Network, XHR/Fetch Bodies, Performance)](#built-in-devtools-console-network-xhrfetch-bodies-performance)
-9. [Human-in-the-Loop (HITL) Challenge Handoff](#human-in-the-loop-hitl-challenge-handoff)
-10. [Complete CLI Reference](#complete-cli-reference)
-11. [Interactive Slash Commands](#interactive-slash-commands)
-12. [Native MCP Server (All 37 Tools)](#native-mcp-server-all-37-tools)
-13. [MoliScript Deterministic Replay (`.ms.json`)](#moliscript-deterministic-replay-msjson)
-14. [Environment Variables](#environment-variables)
-15. [Measured Benchmarks & Stress Test Results](#measured-benchmarks--stress-test-results)
+9. [Automatic Cloudflare / Turnstile Solver](#automatic-cloudflare--turnstile-solver)
+10. [Human-in-the-Loop (HITL) Challenge Handoff](#human-in-the-loop-hitl-challenge-handoff)
+11. [Complete CLI Reference](#complete-cli-reference)
+12. [Interactive Slash Commands](#interactive-slash-commands)
+13. [Native MCP Server (All 38 Tools)](#native-mcp-server-all-38-tools)
+14. [MoliScript Deterministic Replay (`.ms.json`)](#moliscript-deterministic-replay-msjson)
+15. [Environment Variables](#environment-variables)
+16. [Measured Benchmarks & Stress Test Results](#measured-benchmarks--stress-test-results)
 
 ---
 
@@ -31,7 +32,7 @@ Zero Node.js. Zero Python. Zero Chromium/Playwright bloat. Single compiled binar
 - **Pure Rust, Single Binary**: Compiles to one native executable (`molipanda`) with zero external runtime dependencies.
 - **Headless & Headed Modes**: Defaults to ultra-light headless mode (`15.3 MB` idle RAM). Add `--headed` (or switch live with `/headed` and `/headless`) to open a real-time WebSocket browser viewport with an **inline AI prompt box**, manual mouse/keyboard control, tabs, DevTools Console & Network drawers, Cookies & AI Tree inspectors, Stop takeover, and Save Script.
 - **System-1 Decision Models + System-2 Hybrid Escalation**: Native support for **Nace.AI Drex** (`POST /v1/systemone`, `drex-latest` / `drex-max-v2` / `drex-max-v1.2` / `drex-max-finance`), **TypeSafe Jev** (`jev-1.14`), **Lexmount WebJev** (`WebJev-35B-A3B`), **OpenRouter Decisions** (`openrouter-drex` / `openrouter-jev`), and classic **System-2 LLMs** (Gemini, OpenAI, OpenRouter, Anthropic, Ollama/llama.cpp). When a fast System-1 model drops below `--confidence-threshold`, MoliPanda automatically escalates to a configured System-2 LLM or pauses for human takeover.
-- **37 Native MCP Tools (stdio & Multi-Session HTTP)**: Works out-of-the-box with Claude Desktop, Claude Code, Cursor, OpenClaw, and custom orchestrators, including per-session tab isolation and `--tools` allowlisting.
+- **38 Native MCP Tools (stdio & Multi-Session HTTP)**: Works out-of-the-box with Claude Desktop, Claude Code, Cursor, OpenClaw, and custom orchestrators, including per-session tab isolation and `--tools` allowlisting.
 - **Built-in DevTools Without Token Bloat**: Bounded ring buffers for Console logs & uncaught JS exceptions (cap 200), Network requests (cap 300) with smart `filter: "api"` and `filter: "error"` filters, on-demand XHR/Fetch/GraphQL response body extraction via an invisible `Symbol.for('__mp_net')` observer (zero `window` key leaks), and Navigation/DOM/Heap performance metrics.
 - **Human-in-the-Loop (HITL) Challenge Handoff**: Automatically detects verification/CAPTCHA screens (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry), pauses the autonomous loop, highlights the live Headed UI with a verification banner, auto-resumes the moment you complete verification (or click **Resume**), and persists session cookies.
 - **Battle-Tested Reliability**:
@@ -53,6 +54,8 @@ Zero Node.js. Zero Python. Zero Chromium/Playwright bloat. Single compiled binar
 | `src/stealth.rs` | Document-start stealth initialization script (clean `navigator.webdriver`, languages, plugins) + non-enumerable `Symbol.for('__mp_net')` `fetch`/`XMLHttpRequest` response tap (capped at 200 entries / 16 KB body per request, invisible to `Object.keys(window)`). |
 | `src/decision.rs` | Native System-1 client for `POST /v1/systemone` (Nace.AI Drex, TypeSafe Jev, Lexmount WebJev, OpenRouter Decisions), supporting official `.noul` field, multimodal screenshot URIs, typed criteria schemas, and automatic HTTP `529` / `429` exponential backoff retry. |
 | `src/llm.rs` | Unified System-2 LLM client supporting Gemini, OpenAI, OpenRouter, Anthropic, and local OpenAI-compatible servers (Ollama, llama.cpp, vLLM). |
+| `src/solver.rs` | Native Cloudflare / CAPTCHA solver: detects Turnstile and Managed Challenges, pierces closed shadow roots, clicks the widget, reads tokens and `cf_clearance`, and falls back to a headed-Chromium sidecar only when Moli's engine cannot complete the non-interactive proof. |
+| `src/sidecar.rs` | Optional headed Chrome/Chromium sidecar (spawned only on a detected challenge): obtains a Turnstile token for injection, or reads the real page after a Managed Challenge that Moli cannot complete. No new dependency; binary unchanged. |
 | `src/agent.rs` | Autonomous System-1 decision loop with DOM delta diffing, System-2 LLM escalation, HITL `wait_for_human_if_challenged` & `wait_for_challenge_clear`, interactive REPL, and 30+ slash commands. |
 | `src/headed_ui.rs` | Embedded Axum HTTP + WebSocket live-view server (`--headed`): real-time viewport streaming, manual mouse/scroll/keyboard forwarding, inline AI prompt box, live agent event log, DevTools Console & Network drawers, Cookies & AI Tree inspectors, Stop takeover, and HITL Challenge Banner with **Resume** & **Save Cookies**. |
 | `src/mcp.rs` | Native Model Context Protocol (`2024-11-05`) server over `stdio` and multi-session HTTP (`POST`/`DELETE /mcp`), exposing all **37 tools** with `--tools` allowlist and mid-RPC `SIGINT`/`SIGTERM` cleanup. |
@@ -201,6 +204,57 @@ MoliPanda exposes Chrome DevTools-grade observability designed specifically for 
 
 ---
 
+## Automatic Cloudflare / Turnstile Solver
+
+MoliPanda answers challenges instead of only pausing for a human. The solver is
+**on by default**, is **zero-cost on ordinary pages** (one cheap probe), and is
+**Rust-only** — it adds no Node/Runtime dependency and no measurable binary
+bloat. It is triggered from every page open (`goto`, `new_tab`, `reload`),
+`molipanda fetch`, `molipanda solve`, the agent loop, and the `solve_challenge`
+MCP tool.
+
+Two layers, in order:
+
+1. **Native, in-browser (Moli + CDP).** Detects Cloudflare Turnstile, Managed
+   Challenges, hCaptcha/reCAPTCHA checkboxes, FriendlyCaptcha, ALTCHA and CAP.
+   It enumerates frames with `Page.getFrameTree`, pierces **closed shadow roots**
+   with `DOM.describeNode(pierce:true)`, clicks the real checkbox node, then
+   reads `cf-turnstile-response`, `window.turnstile.getResponse()`,
+   `cf_clearance` (domain-matched, never a stale cookie from another site), or
+   the provider's own response field. Managed-challenge recovery re-navigates
+   once when `cf_clearance` is set but Cloudflare does not auto-redirect.
+2. **Headed-Chromium sidecar (only when needed).** Some Cloudflare challenges
+   complete a non-interactive proof that Moli's engine cannot finish, and some
+   Turnstile widgets never emit a token in Moli. After a short native grace the
+   solver launches a real Chrome/Chromium under `xvfb-run` (Linux) — or a normal
+   headed Chrome on Windows/macOS — reads the **token** and injects it into the
+   Moli page (tokens are site-key bound), or reads the real page after a Managed
+   Challenge. The sidecar is killed immediately afterwards. If no Chrome is
+   installed, the native solver is used alone.
+
+```bash
+# Explicitly solve a URL and print token / clearance / real page
+molipanda solve https://2captcha.com/demo/cloudflare-turnstile --json
+molipanda solve https://basescan.org --timeout 30
+
+# Normal fetch auto-solves on page open
+molipanda fetch https://basescan.org --dump markdown
+molipanda fetch https://bscscan.com --dump title
+
+# Disable it (HITL still works)
+molipanda --no-auto-solve fetch https://basescan.org --dump title
+```
+
+On a headless Linux box install the sidecar prerequisites once:
+
+```bash
+sudo apt-get install -y chromium xvfb     # Debian/Ubuntu
+# or set MOLIPANDA_CHROME_BIN=/path/to/chrome
+```
+
+The sidecar keeps a persistent cookie profile at `~/.molipanda/sidecar-profile`
+so a second visit is faster. Set `MOLIPANDA_SIDECAR=0` to disable it, or
+`MOLIPANDA_SIDECAR_CLEAN=1` to clear the profile on the next launch.
 ## Human-in-the-Loop (HITL) Challenge Handoff
 
 When an autonomous run hits a verification or CAPTCHA screen (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry):
@@ -234,6 +288,9 @@ When an autonomous run hits a verification or CAPTCHA screen (Cloudflare Turnsti
 | `--model <MODEL>` | provider default | Model name override (e.g. `drex-latest`, `jev-1.14`, `gemini-2.5-flash`) |
 | `--base-url <URL>` | provider default | Custom API base URL for self-hosted `/v1/systemone` or OpenAI-compatible servers |
 | `--confidence-threshold <F64>` | `0.45` | Min System-1 confidence (`0.0–1.0`) before escalating to System-2 or pausing for HITL |
+| `--no-auto-solve` | `false` | Disable the automatic Cloudflare/Turnstile solver |
+| `--solver-timeout <SECS>` | `45` | Native + sidecar solver budget |
+| `--solver-clicks <N>` | `8` | Maximum native widget clicks before the sidecar is tried |
 
 ### Subcommands
 
@@ -241,7 +298,8 @@ When an autonomous run hits a verification or CAPTCHA screen (Cloudflare Turnsti
 - `molipanda run <SCRIPT.ms.json>` — Replay a recorded `MoliScript` deterministically with zero LLM tokens.
 - `molipanda mcp [--port <PORT>] [--host 127.0.0.1] [--tools goto,tree,click]` — Start native MCP server (`stdio` by default, or multi-session HTTP when `--port` is set).
 - `molipanda serve [--port 9222]` — Launch Moli CDP server + optional `--headed` UI and keep running.
-- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]` — One-shot fast CLI page fetcher.
+- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]` — One-shot fast CLI page fetcher (auto-solves challenges on page open).
+- `molipanda solve <URL> [--timeout <SECS>] [--json]` — Detect and solve a Cloudflare Turnstile / Managed Challenge explicitly; prints token, clearance, and the recovered page.
 - `molipanda doctor` — Verify `moli` binary, stealth script, and system readiness.
 
 ---
@@ -254,13 +312,13 @@ Available in both the terminal REPL (`molipanda agent`) and the Headed UI inline
 - **Inspection**: `/tree`, `/md` (or `/markdown`), `/screenshot [path]`
 - **Interaction**: `/click <@id|selector>`, `/fill <@id|selector> <value>`, `/type <text>`, `/key <KeyName>`, `/scroll <dx> <dy>`, `/eval <js>`
 - **Tabs**: `/tabs`, `/newtab [url]`, `/switch <idx|id>`, `/closetab [idx|id]`
-- **DevTools & Diagnostics**: `/console [level]`, `/network [filter]`, `/perf`, `/challenge`, `/engine`
+- **DevTools & Diagnostics**: `/console [level]`, `/network [filter]`, `/perf`, `/challenge`, `/solve [secs]`, `/engine`
 - **Cookies**: `/cookies`, `/setcookie <name> <value> [domain]`, `/clearcookies`, `/savecookies <path>`, `/loadcookies <path>`
 - **Mode & Scripts**: `/headed`, `/headless`, `/save <file.ms.json>`, `/history`, `/help`, `/quit`
 
 ---
 
-## Native MCP Server (All 37 Tools)
+## Native MCP Server (All 38 Tools)
 
 ### Client Configuration Example (`claude_desktop_config.json` / Cursor / OpenClaw)
 
@@ -277,7 +335,7 @@ Available in both the terminal REPL (`molipanda agent`) and the Headed UI inline
 
 Add `"--headed"` to `args` if you want a live interactive browser window (`http://127.0.0.1:9228`) alongside your MCP agent. For remote or multi-agent setups, run `molipanda mcp --port 8765` and connect via `POST /mcp` (`Mcp-Session-Id` header gives each client its own isolated tab; `DELETE /mcp` closes that session's tab).
 
-### Complete 37-Tool Reference
+### Complete 38-Tool Reference
 
 | # | Tool | Parameters | Description |
 | :-: | :--- | :--- | :--- |
@@ -318,6 +376,7 @@ Add `"--headed"` to `args` if you want a live interactive browser window (`http:
 | 35 | `decide` | `questions` (req), `state`, `with_screenshot` | Query configured System-1 decision model directly with typed questions |
 | 36 | `headed_info` | *(none)* | Get Headed Web UI URL and active AI engine label |
 | 37 | `session_list` | *(none)* | List active HTTP MCP sessions and their bound tab IDs |
+| 38 | `solve_challenge` | `timeout_secs` (def `45`) | Auto-solve Cloudflare Turnstile / Managed Challenge in the live tab; returns `solved`, `result`, `captcha`, `token`, `clearance`, `clicks` |
 
 ---
 
@@ -353,6 +412,13 @@ Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `
 | `OPENROUTER_API_KEY` | API key for OpenRouter (LLM or `openrouter-drex`/`openrouter-jev`) |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude |
 | `MOLIPANDA_HITL_TIMEOUT_SECS` | Max seconds to wait during HITL challenge handoff (default: `180`) |
+| `MOLIPANDA_AUTO_SOLVE` | `0` disables automatic challenge solving (default: on) |
+| `MOLIPANDA_SOLVER_TIMEOUT_SECS` | Solver budget in seconds (default: `45`) |
+| `MOLIPANDA_SOLVER_CLICKS` | Max native widget clicks (default: `8`) |
+| `MOLIPANDA_SIDECAR` | `0` disables the headed-Chromium fallback |
+| `MOLIPANDA_CHROME_BIN` | Explicit Chrome/Chromium path for the sidecar |
+| `MOLIPANDA_SIDECAR_PROFILE` | Persistent sidecar cookie profile (default: `~/.molipanda/sidecar-profile`) |
+| `MOLIPANDA_SIDECAR_CLEAN` | `1` clears the sidecar profile on the next launch |
 | `MOLIPANDA_COOKIE_JAR` | Optional path to auto-save cookies immediately after human clears a verification screen |
 
 ---

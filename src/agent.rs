@@ -54,14 +54,26 @@ pub struct AgentSession {
     pub headed_url: Option<String>,
     pub hitl_resume: Arc<Notify>,
     pub hitl_timeout_secs: u64,
+    pub auto_solve: bool,
 }
 
 impl AgentSession {
+    #[allow(dead_code)]
     pub fn new(
         browser: Arc<BrowserController>,
         llm: Option<Arc<LlmClient>>,
         decision: Option<Arc<DecisionClient>>,
         headed_url: Option<String>,
+    ) -> Self {
+        Self::with_auto_solve(browser, llm, decision, headed_url, true)
+    }
+
+    pub fn with_auto_solve(
+        browser: Arc<BrowserController>,
+        llm: Option<Arc<LlmClient>>,
+        decision: Option<Arc<DecisionClient>>,
+        headed_url: Option<String>,
+        auto_solve: bool,
     ) -> Self {
         let hitl_timeout_secs = std::env::var("MOLIPANDA_HITL_TIMEOUT_SECS")
             .ok()
@@ -77,6 +89,7 @@ impl AgentSession {
             headed_url,
             hitl_resume: Arc::new(Notify::new()),
             hitl_timeout_secs,
+            auto_solve,
         }
     }
 
@@ -102,6 +115,52 @@ impl AgentSession {
             .and_then(|v| v.as_str())
             .unwrap_or("verification_challenge")
             .to_string();
+
+        // Automatic solver first. A challenge that was already issued can be
+        // answered in-browser (Turnstile click + token, or managed-challenge
+        // cf_clearance); only fall back to the human handoff when it fails.
+        if self.auto_solve {
+            let timeout = std::env::var("MOLIPANDA_SOLVER_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(45);
+            let opts = crate::solver::SolveOptions {
+                timeout: std::time::Duration::from_secs(timeout.max(5)),
+                ..Default::default()
+            };
+            let res = crate::solver::solve_current(&self.browser, &opts).await;
+            if res.solved {
+                let detail = format!(
+                    "Auto-solved {} ({}) in {}ms with {} click(s)",
+                    res.captcha, res.result, res.duration_ms, res.clicks
+                );
+                eprintln!("[solver] {}", detail);
+                emit(
+                    events,
+                    AgentEvent {
+                        kind: "challenge_solved".to_string(),
+                        step,
+                        engine: engine.to_string(),
+                        action: res.kind.clone(),
+                        confidence: None,
+                        detail: detail.clone(),
+                    },
+                );
+                if let Ok(jar_path) = std::env::var("MOLIPANDA_COOKIE_JAR") {
+                    if !jar_path.trim().is_empty() {
+                        let _ = self.browser.save_cookies_file(Path::new(&jar_path)).await;
+                    }
+                }
+                return Ok(true);
+            }
+            eprintln!(
+                "[solver] could not clear {} ({} click(s), {}ms): {}",
+                res.kind,
+                res.clicks,
+                res.duration_ms,
+                res.error.unwrap_or_else(|| "unknown".to_string())
+            );
+        }
         let ui_hint = self
             .headed_url
             .as_deref()
@@ -324,6 +383,8 @@ impl AgentSession {
                 "  /save <script.ms.json>       Save recorded steps for token-free replay\n",
                 "  /history                     Show recorded steps\n",
                 "  /engine                      Show active AI/Decision engine\n",
+                "  /challenge                   Show detected CAPTCHA/challenge state\n",
+                "  /solve [timeout_secs]        Auto-solve a Cloudflare/Turnstile challenge now\n",
                 "  /quit                        Exit REPL"
             )
             .to_string()),
@@ -345,6 +406,15 @@ impl AgentSession {
             "/challenge" => {
                 let ch = self.browser.detect_challenge().await?;
                 Ok(serde_json::to_string_pretty(&ch)?)
+            }
+            "/solve" | "/cf-solve" => {
+                let timeout = rest.parse::<u64>().unwrap_or(45);
+                let opts = crate::solver::SolveOptions {
+                    timeout: std::time::Duration::from_secs(timeout.max(5)),
+                    ..Default::default()
+                };
+                let res = crate::solver::solve_current(&self.browser, &opts).await;
+                Ok(serde_json::to_string_pretty(&res)?)
             }
             "/goto" => {
                 if rest.is_empty() {

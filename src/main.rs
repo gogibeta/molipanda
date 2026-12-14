@@ -6,6 +6,8 @@ mod llm;
 mod mcp;
 mod moli;
 mod script;
+mod sidecar;
+mod solver;
 mod stealth;
 
 use anyhow::Result;
@@ -84,6 +86,18 @@ struct BrowserOpts {
     /// Load images/fonts/media even in headless mode
     #[arg(long, global = true)]
     resources: bool,
+
+    /// Disable the automatic Cloudflare / Turnstile solver
+    #[arg(long, global = true)]
+    no_auto_solve: bool,
+
+    /// Solver timeout in seconds (default 45)
+    #[arg(long, global = true, default_value_t = 45)]
+    solver_timeout: u64,
+
+    /// Maximum widget clicks before giving up (default 8)
+    #[arg(long, global = true, default_value_t = 8)]
+    solver_clicks: u32,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -106,6 +120,18 @@ struct AiOpts {
 }
 
 impl BrowserOpts {
+    fn solver_options(&self) -> solver::SolveOptions {
+        solver::SolveOptions {
+            timeout: std::time::Duration::from_secs(self.solver_timeout.max(5)),
+            max_clicks: self.solver_clicks.max(1),
+            ..Default::default()
+        }
+    }
+
+    fn auto_solve(&self) -> bool {
+        !self.no_auto_solve
+    }
+
     fn to_moli_config(&self, port: u16) -> MoliLaunchConfig {
         MoliLaunchConfig {
             moli_bin: self.moli_bin.clone(),
@@ -218,6 +244,20 @@ enum Commands {
         port: u16,
     },
 
+    /// Detect and automatically solve a Cloudflare / Turnstile challenge on a URL
+    Solve {
+        /// URL to open and solve
+        url: String,
+
+        /// Override solver timeout in seconds
+        #[arg(long)]
+        timeout: Option<u64>,
+
+        /// Print the final page title and URL after solving
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Quick one-shot fetch: dump markdown, tree, cookies, or screenshot
     Fetch {
         /// URL to fetch
@@ -248,6 +288,22 @@ enum Commands {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // The CDP navigation path reads these so every open (fetch, MCP goto, agent
+    // goto, script replay) gets the same solver policy without threading config
+    // through every layer.
+    std::env::set_var(
+        "MOLIPANDA_AUTO_SOLVE",
+        if cli.browser.no_auto_solve { "0" } else { "1" },
+    );
+    std::env::set_var(
+        "MOLIPANDA_SOLVER_TIMEOUT_SECS",
+        cli.browser.solver_timeout.max(5).to_string(),
+    );
+    std::env::set_var(
+        "MOLIPANDA_SOLVER_CLICKS",
+        cli.browser.solver_clicks.max(1).to_string(),
+    );
+
     match cli.command {
         Commands::Doctor => {
             let bin = MoliProcess::find_binary(cli.browser.moli_bin.as_ref())?;
@@ -264,13 +320,71 @@ async fn main() -> Result<()> {
                 .eval("window.screen.height - window.screen.availHeight")
                 .await?;
             let (llm, dec) = cli.ai.build_clients(false)?;
-            let sess = AgentSession::new(Arc::new(browser), llm, dec, None);
+            let sess = AgentSession::with_auto_solve(Arc::new(browser), llm, dec, None, cli.browser.auto_solve());
             println!("CDP ready: {} ({} tab)", proc.http_base(), tabs.len());
             println!("AI engine: {}", sess.active_engine_label());
             println!(
                 "Stealth check: webdriver={}, uaData.platform={}, plugins={}, taskbarOffset={}",
                 wd, ua_data, plugins, avail_diff
             );
+            proc.shutdown().await;
+            Ok(())
+        }
+
+        Commands::Solve { url, timeout, json: _ } => {
+            let mut proc = MoliProcess::spawn(cli.browser.to_moli_config(0)).await?;
+            let browser = BrowserController::connect(proc.http_base()).await?;
+            browser
+                .auto_load_profile_cookies(cli.browser.profile_dir.as_deref())
+                .await;
+            std::env::set_var("MOLIPANDA_AUTO_SOLVE", "0");
+            browser.goto(&url).await?;
+            std::env::set_var(
+                "MOLIPANDA_AUTO_SOLVE",
+                if cli.browser.no_auto_solve { "0" } else { "1" },
+            );
+            let mut opts = cli.browser.solver_options();
+            if let Some(t) = timeout {
+                opts.timeout = std::time::Duration::from_secs(t.max(5));
+            }
+            let res = solver::solve_current(&browser, &opts).await;
+            let title = browser.eval("document.title").await.ok();
+            let final_url = browser.eval("location.href").await.ok();
+            let challenge = browser.detect_challenge().await.ok();
+            // If Moli is still on the interstitial, use the headed-Chromium
+            // sidecar to read the real page. This is the only way a managed
+            // challenge that Moli's engine cannot complete becomes useful.
+            let sidecar_page = if res.challenge
+                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(true)
+            {
+                crate::sidecar::solve(&url, std::time::Duration::from_secs(25))
+                    .await
+                    .ok()
+                    .map(|s| {
+                        serde_json::json!({
+                            "title": s.title,
+                            "url": s.url,
+                            "text": s.text.chars().take(12000).collect::<String>(),
+                            "token": s.token,
+                            "clearance_present": s.clearance.is_some(),
+                        })
+                    })
+            } else {
+                None
+            };
+            let payload = serde_json::json!({
+                "input_url": url,
+                "solve": res,
+                "title": title,
+                "url": final_url,
+                "challenge": challenge,
+                "sidecar_page": sidecar_page,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+            browser
+                .auto_save_profile_cookies(cli.browser.profile_dir.as_deref())
+                .await;
+            browser.graceful_close().await;
             proc.shutdown().await;
             Ok(())
         }
@@ -291,6 +405,35 @@ async fn main() -> Result<()> {
                 let _ = browser.load_cookies_file(lc).await?;
             }
             browser.goto(&url).await?;
+            if cli.browser.auto_solve() {
+                if let Some(res) =
+                    solver::solve_if_needed(&browser, &cli.browser.solver_options()).await
+                {
+                    eprintln!(
+                        "[solver] solved={} result={} captcha={} clicks={} in {}ms",
+                        res.solved, res.result, res.captcha, res.clicks, res.duration_ms
+                    );
+                }
+            }
+            // Sidecar page for a challenge Moli could not finish natively.
+            let mut sidecar_page = None;
+            if cli.browser.auto_solve()
+                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(true)
+            {
+                if let Ok(ch) = browser.detect_challenge().await {
+                    let detected = ch.get("detected").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let token = ch
+                        .get("turnstile_token_present")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if detected && !token {
+                        sidecar_page =
+                            crate::sidecar::solve(&url, std::time::Duration::from_secs(25))
+                                .await
+                                .ok();
+                    }
+                }
+            }
             if let Some(ref sc) = save_cookies {
                 let _ = browser.save_cookies_file(sc).await?;
             }
@@ -305,14 +448,28 @@ async fn main() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&c)?);
                 }
                 "html" => {
-                    let h = browser.eval("document.documentElement.outerHTML").await?;
-                    println!("{}", h.as_str().unwrap_or(""));
+                    if let Some(ref s) = sidecar_page {
+                        println!("{}", s.html);
+                    } else {
+                        let h = browser.eval("document.documentElement.outerHTML").await?;
+                        println!("{}", h.as_str().unwrap_or(""));
+                    }
                 }
                 "title" => {
-                    let t = browser.eval("document.title").await?;
-                    println!("{}", t.as_str().unwrap_or(""));
+                    if let Some(ref s) = sidecar_page {
+                        println!("{}", s.title);
+                    } else {
+                        let t = browser.eval("document.title").await?;
+                        println!("{}", t.as_str().unwrap_or(""));
+                    }
                 }
-                _ => println!("{}", browser.extract_markdown().await?),
+                _ => {
+                    if let Some(ref s) = sidecar_page {
+                        println!("{}", s.text);
+                    } else {
+                        println!("{}", browser.extract_markdown().await?);
+                    }
+                }
             }
             browser
                 .auto_save_profile_cookies(cli.browser.profile_dir.as_deref())
@@ -330,7 +487,7 @@ async fn main() -> Result<()> {
                 .auto_load_profile_cookies(cli.browser.profile_dir.as_deref())
                 .await;
             let (llm, dec) = cli.ai.build_clients(true)?;
-            let sess = Arc::new(AgentSession::new(browser.clone(), llm, dec, None));
+            let sess = Arc::new(AgentSession::with_auto_solve(browser.clone(), llm, dec, None, cli.browser.auto_solve()));
             let _ui_handle = if cli.browser.headed {
                 let (url, h) =
                     start_headed_ui(sess.clone(), &cli.browser.ui_host, cli.browser.ui_port)
@@ -357,7 +514,7 @@ async fn main() -> Result<()> {
                 .auto_load_profile_cookies(cli.browser.profile_dir.as_deref())
                 .await;
             let (llm, dec) = cli.ai.build_clients(false)?;
-            let sess = Arc::new(AgentSession::new(browser.clone(), llm, dec, None));
+            let sess = Arc::new(AgentSession::with_auto_solve(browser.clone(), llm, dec, None, cli.browser.auto_solve()));
             println!("Moli CDP server: {}", proc.http_base());
             println!("AI engine: {}", sess.active_engine_label());
             if cli.browser.headed {
@@ -393,11 +550,12 @@ async fn main() -> Result<()> {
             } else {
                 None
             };
-            let session = Arc::new(AgentSession::new(
+            let session = Arc::new(AgentSession::with_auto_solve(
                 browser.clone(),
                 llm_client,
                 dec_client,
                 expected_ui,
+                cli.browser.auto_solve(),
             ));
 
             let _ui_handle = if cli.browser.headed {
@@ -441,11 +599,12 @@ async fn main() -> Result<()> {
             } else {
                 None
             };
-            let session = Arc::new(AgentSession::new(
+            let session = Arc::new(AgentSession::with_auto_solve(
                 browser.clone(),
                 llm_client,
                 dec_client,
                 expected_ui.clone(),
+                cli.browser.auto_solve(),
             ));
 
             let (headed_url, _ui_handle) = if cli.browser.headed {
