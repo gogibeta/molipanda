@@ -1,53 +1,136 @@
-# MoliPanda — AI Agent Reference (llms.txt)
+# MoliPanda (`v0.4.3`) — Complete LLM & AI Agent Reference
 
-> Pure-Rust browser controller, MCP server, and System-1/LLM agent runtime for Moli. Zero Node.js, zero Python.
+> MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (37 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
 
-## Core Commands
-- `molipanda doctor` — Verify Moli binary, CDP readiness, active AI engine, and stealth checks.
-- `molipanda fetch <url> --dump tree|md|text|html` — Fast headless page extraction.
-- `molipanda --headed --ui-port 9228 serve` — Live browser UI with inline AI prompt box, manual takeover, and script recorder.
-- `molipanda --provider <p> agent --task "<goal>" [--save out.ms.json]` — Autonomous task execution.
-- `molipanda run <script.ms.json>` — Deterministic zero-token script replay.
-- `molipanda mcp [--port 9223]` — Start 30-tool MCP server over stdio or multi-session HTTP (`/mcp` with `Mcp-Session-Id`).
+## Core Capabilities Summary
 
-## Supported AI & Decision Engines
-- **Drex (Nace.AI)**: `--provider drex --model drex-latest` (points to `drex-max-v2`; also `drex-max-v1.2`, `drex-max-finance`). Endpoint: `POST https://console.nace.ai/v1/systemone`, env `NACE_API_KEY` (or `DREX_API_BASE` for self-hosted). Supports multimodal screenshots (`images` array), `noul`/`choice`/`score`, calibrated confidence, and auto-retry on HTTP `429`/`529`.
-- **Jev (TypeSafe AI)**: `--provider jev --model jev-1.14`, env `JEV_API_KEY` / `JEV_API_BASE`.
-- **WebJev (Lexmount)**: `--provider webjev --model WebJev-35B-A3B --base-url http://127.0.0.1:8200`, env `WEBJEV_API_BASE`.
-- **LLMs**: `--provider gemini|openai|openrouter|anthropic|ollama` with `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, or `--base-url`.
-- **Confidence Handoff**: `--confidence-threshold 0.45` pauses System-1 execution and emits a `handoff` event for human takeover in the Headed UI.
+- **Modes**: Headless by default (15.3 MB idle RAM) or interactive Headed Web UI (`--headed`, default `http://127.0.0.1:9228`) with runtime `/headed` and `/headless` toggling.
+- **AI / Decision Engines**:
+  - System-1 (`POST /v1/systemone`): Nace.AI Drex (`drex` / `nace`, default `drex-latest`, supports `drex-max-v2`, `drex-max-v1.2`, `drex-max-finance`, official `.noul` field, auto `529`/`429` retry), TypeSafe Jev (`jev`, `jev-1.14`), Lexmount WebJev (`webjev`, `WebJev-35B-A3B`), OpenRouter Decisions (`openrouter-drex`, `openrouter-jev`).
+  - System-2 LLMs: `gemini`, `openai`, `openrouter`, `anthropic`, `ollama` (any OpenAI-compatible `--base-url`).
+  - Hybrid Escalation: System-1 runs fast/cheap steps and automatically escalates to System-2 (or pauses for human takeover) when confidence drops below `--confidence-threshold` (default `0.45`).
+  - Zero-AI Fast Mode: `--no-llm`, `fetch`, `mcp`, and deterministic `run <script.ms.json>`.
+- **Token-Efficient Page Understanding**:
+  - `fast_page_data`: Single-roundtrip loader returning `title`, `url`, `challenge`, `tree`, and bounded visible text.
+  - `scrape_structured`: Single-roundtrip CSS list/table extractor (`"css_selector"` or `"css_selector@attr"`).
+  - `tree`: Compact `[@id]` interactive elements piercing nested open Shadow DOM and same-origin `<iframe>`s.
+  - `markdown`: Clean Markdown skipping `SCRIPT`/`STYLE`/`NOSCRIPT`/`SVG`/`IFRAME`/`hidden`/`aria-hidden="true"` and deduplicating consecutive repeated lines.
+  - DOM Delta Diffing in agent loops: 84.4% fewer characters on same-URL consecutive steps.
+- **Built-in DevTools**:
+  - `console_logs`: Bounded 200-entry ring buffer (`Runtime.consoleAPICalled`, `Runtime.exceptionThrown`, `Log.entryAdded`, plus auto-dismissed JS dialogs `[dialog:alert] ...`).
+  - `network_log`: Bounded 300-entry log merging CDP `Network.*`, `PerformanceResourceTiming`, and an invisible `Symbol.for('__mp_net')` `fetch`/`XHR` tap (non-enumerable; zero `window` key leaks). Smart filters: `filter: "api"` (fetch/XHR only), `filter: "error"` (failed or HTTP >= 400), or any URL/status/MIME substring.
+  - `network_body`: On-demand bounded response body (up to 16 KB for captured `mp_*` XHR/Fetch requests, or CDP `Network.getResponseBody`).
+  - `performance_metrics`: DCL, Load, FP, FCP, DOM node count, resource count, JS heap MB.
+  - `clear_devtools`: Reset Console and Network buffers.
+- **Human-in-the-Loop (HITL) Challenge Handoff**:
+  - `detect_challenge`: Identifies verification/CAPTCHA screens (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry) and Turnstile token state.
+  - `wait_for_challenge_clear`: Pauses until the human completes verification in the Headed UI (auto-polls every 1s–1.2s) or clicks **I've Solved It — Resume** (`resume_agent`). Auto-saves cookies if `MOLIPANDA_COOKIE_JAR` is set.
+  - Built directly into both System-1 and System-2 autonomous agent loops (auto-pauses on every step if a challenge appears; timeout via `MOLIPANDA_HITL_TIMEOUT_SECS`, default `180`).
+- **Multi-Tab & Runtime Resilience**:
+  - Per-tab cached `CdpSession` (`0.3–0.4 ms` `switch_tab`; preserves per-tab DevTools Console & Network logs).
+  - Native `isTrusted: true` CDP mouse clicks.
+  - Automatic `1 ms` dismissal of blocking JS `alert()`/`confirm()`/`prompt()` dialogs via `Page.javascriptDialogOpening`.
+  - Fast single-roundtrip JS injection for `type` strings `> 64` chars.
+  - Clean `SIGINT`/`SIGTERM` handling mid-RPC with 0 orphan `moli` processes.
 
-## Best Practices for AI Agents
-1. **Use `fast_page_data` first**: Single CDP roundtrip returning bounded `title`, `url`, `challenge_detected`, `visible_text_len`, `bounded_text`, and numbered `[@id]` `interactive_tree` — avoids 3–4 separate calls.
-2. **Check `detect_challenge` on blocks**: Detects Cloudflare Turnstile (including `cf-turnstile-response` token presence/length), Google Sorry, reCAPTCHA, hCaptcha, DataDome, PerimeterX, and Akamai.
-3. **Target elements by `@id`**: Call `fast_page_data` or `extract_tree`, then pass `@3`, `@5`, etc. to `click` / `fill`.
-4. **Use `decide` for fast binary/multi-choice routing**: Sends a single `POST /v1/systemone` call (supports both full `questions` map and shorthand `{question, choices}`).
-5. **Persist logins with `-P <dir>`**: Cookies auto-load on start and auto-flush on `SIGINT`/`SIGTERM`.
-6. **Record & replay repetitive flows**: Save with `/save flow.ms.json` (or Headed UI **Save Script**) and run `molipanda run flow.ms.json` with 0 tokens.
+## Recommended Agent Workflows (Lowest Token Cost)
 
-## MCP Tools (35 total, ~1,459 discovery tokens)
-- Navigation: `goto`, `back`, `forward`, `reload`, `wait`
-- Tabs: `list_tabs`, `new_tab`, `switch_tab`, `close_tab`
-- Fast Extraction: `fast_page_data`, `extract_tree`, `extract_markdown`, `extract_text`, `eval`, `screenshot`, `detect_challenge`
-- Interaction: `click`, `fill`, `type_text`, `press_key`, `scroll`
-- Cookies: `get_cookies`, `set_cookie`, `clear_cookies`, `save_cookies`, `load_cookies`
-- AI & Scripts: `agent_task`, `decide`, `run_script`
-- Control & Sessions: `headed_info`, `session_list`
+1. **Fast Page Reading**: Call `goto(url)` then `fast_page_data(max_chars=4000)` instead of separate `tree` + `markdown` + `detect_challenge` calls.
+2. **Structured Scraping**: Call `goto(url)` then `scrape_structured(item_selector="...", fields={"title": "h2", "link": "a@href"}, limit=50)` for 1-roundtrip clean JSON.
+3. **API / GraphQL Extraction**: Call `clear_devtools()`, `goto(url)`, `network_log(filter="api", limit=30)`, pick a `request_id` (e.g. `mp_3`), and call `network_body(request_id="mp_3", max_chars=8000)`.
+4. **Debugging Broken Pages**: Call `console_logs(level="error", limit=20)` and `network_log(filter="error", limit=20)` and `performance_metrics()`.
+5. **Interactive Actions**: Call `tree()`, identify `[@id]` (e.g. `@5`), then `click(target="@5")` or `fill(target="@5", value="...")`.
+6. **Handling Verification Screens (HITL)**: If `detect_challenge().detected == true`, call `wait_for_challenge_clear(timeout_secs=120)` so the user can complete verification in the Headed UI (`headed_info()`) and your agent resumes cleanly.
+7. **Multi-Tab Parallelism**: Use `new_tab(url)`, `list_tabs()`, `switch_tab(target)`, and `close_tab(target)`. Never pass empty string `""` as `target` (rejected).
 
-## Headed UI WebSocket Protocol (`/ws/live`)
-- Client -> Server: `info`, `tabs`, `frame`, `goto`, `back`, `forward`, `reload`, `new_tab`, `switch_tab`, `close_tab`, `click_xy`, `wheel`, `key`, `prompt` (`{type:"prompt", text:"..."}`), `stop_agent`, `save_script` (`{type:"save_script", path:"..."}`), `cookies`, `tree`.
-- Server -> Client: `info`, `frame`, `tabs`, `status`, `cookies`, `tree`, `agent_event` (`kind: step|done|handoff|stopped|error`, `step`, `engine`, `action`, `confidence`, `detail`).
+## Complete MCP Tool Schemas (37 Tools, Protocol `2024-11-05`)
 
-## Low-Token AI Agent Architecture (v0.4.0)
-- **Headless + Headed Dual Mode**: Default headless (15.4 MB idle RAM, 41 ms cold start) or `--headed` live interactive UI with inline AI prompt box, manual mouse/keyboard control, and runtime `/headed` / `/headless` switching.
-- **85%+ Pruned Shadow DOM & Same-Origin Iframe Tree**: Pierces open Shadow DOMs and same-origin iframes into compact numbered `[@id]` refs.
-- **DOM Delta Diffing**: On repeat steps on the same URL, sends only changed/new interactive elements to cut repeat-step token consumption.
-- **Native `isTrusted: true` CDP Clicks**: Dispatches native `Input.dispatchMouseEvent` (`mouseMoved` -> `mousePressed` -> `mouseReleased`) at element center coordinates (with automatic JS fallback).
-- **System-1 + System-2 Hybrid Routing**: Drex (`drex-max-v2`/`drex-latest`), TypeSafe Jev (`jev-1.14`), Lexmount WebJev (`WebJev-35B-A3B`), or OpenRouter Decisions (`openrouter-drex`/`openrouter-jev`) handle fast single-pass decisions (~171 ms, zero output tokens); low-confidence steps automatically escalate to a configured System-2 LLM or pause for human takeover in the Headed UI.
-- **Works Without Any AI Keys Too**: Full CLI (`fetch`, `run`, `doctor`), `--no-llm` REPL, Headed UI manual browsing, and 30-tool MCP server work out of the box with zero API keys.
+Transport:
+- stdio: `molipanda mcp [--headed] [--ui-port 9228] [--profile-dir <DIR>] [--tools <csv>]`
+- HTTP: `molipanda mcp --port 8765 [--host 127.0.0.1]` (`POST /mcp` with optional `Mcp-Session-Id` header for per-session tab isolation; `DELETE /mcp` closes session tab).
 
-## Built-In DevTools & Structured Scraping (v0.4.0)
-- **DevTools Console (`console_logs` / `/console` / Headed UI Console drawer)**: Captures `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`, and `Log.entryAdded` in a bounded 200-entry ring buffer.
-- **DevTools Network (`network_log`, `network_body` / `/network` / Headed UI Network drawer)**: Captures HTTP method, status, MIME type, URL, failures, and extracts XHR/fetch/GraphQL JSON response bodies directly via `Network.getResponseBody`.
-- **Performance Metrics (`performance_metrics` / `/perf`)**: Reports DCL, Load, FP, FCP, DOM node count, resource count, and JS heap in one call.
-- **Fast Structured Scraper (`scrape_structured`)**: Extracts clean JSON arrays using `item_selector` + field map (`css_selector` or `css_selector@attr`) in a single CDP roundtrip.
+Exact tool list and argument schemas:
+
+1. `goto` — `{ "url": string (required) }` -> `{ "ok": bool, "title": string, "url": string }`
+2. `new_tab` — `{ "url"?: string }` -> `{ "id": string, "title": string, "url": string, ... }`
+3. `list_tabs` — `{}` -> `TabInfo[]`
+4. `switch_tab` — `{ "target": string (required, index or non-empty tab ID/prefix) }` -> `TabInfo`
+5. `close_tab` — `{ "target"?: string (index or non-empty tab ID/prefix; omit for active tab) }` -> `{ "closed": string }`
+6. `back` — `{}` -> `{ "ok": bool }`
+7. `forward` — `{}` -> `{ "ok": bool }`
+8. `reload` — `{}` -> `{ "ok": bool }`
+9. `tree` — `{}` -> text list of `[@id] <tag ...> "text" -> href` + page snippet
+10. `markdown` — `{}` -> clean deduplicated Markdown string (capped at 12,000 chars)
+11. `fast_page_data` — `{ "max_chars"?: integer (default 4000) }` -> `{ "title", "url", "challenge", "tree", "text" }`
+12. `scrape_structured` — `{ "item_selector": string (required), "fields": { "<key>": "<css>|<css>@<attr>" } (required), "limit"?: integer (default 50, max 200) }` -> `{ "count": integer, "items": object[] }`
+13. `click` — `{ "target": string (required, "@id" or CSS selector) }` -> `{ "ok": bool, ... }`
+14. `fill` — `{ "target": string (required, "@id" or CSS selector), "value": string (required) }` -> `{ "ok": bool, ... }`
+15. `type` — `{ "text": string (required) }` -> `{ "ok": bool }`
+16. `press_key` — `{ "key": string (required, e.g. "Enter", "Tab", "Escape", "Backspace") }` -> `{ "ok": bool, "key": string }`
+17. `scroll` — `{ "dx"?: number, "dy"?: number }` -> `{ "ok": bool }`
+18. `wait` — `{ "ms"?: integer, "selector"?: string }` -> `{ "ok": bool }`
+19. `eval` — `{ "script": string (required) }` -> JSON result of JS expression
+20. `screenshot` — `{ "path"?: string, "full_page"?: boolean }` -> base64 PNG string or `{ "saved": path }`
+21. `get_cookies` — `{}` -> `CookieEntry[]`
+22. `set_cookie` — `{ "name": string (required), "value": string (required), "domain"?: string, "path"?: string, "url"?: string, "secure"?: boolean, "http_only"?: boolean }` -> `{ "ok": bool }`
+23. `clear_cookies` — `{}` -> `{ "ok": bool }`
+24. `save_cookies` — `{ "path": string (required) }` -> `{ "saved": integer, "path": string }`
+25. `load_cookies` — `{ "path": string (required) }` -> `{ "loaded": integer, "path": string }`
+26. `console_logs` — `{ "level"?: "all"|"error"|"warning"|"log", "limit"?: integer }` -> `ConsoleEntry[]` (`{ "level", "source", "text" }`)
+27. `network_log` — `{ "filter"?: "all"|"api"|"error"|"failed"|<substring|status>, "limit"?: integer }` -> `NetworkEntry[]` (`{ "request_id", "method", "url", "resource_type", "status", "mime_type", "failed", "error_text" }`)
+28. `network_body` — `{ "request_id": string (required), "max_chars"?: integer }` -> `{ "request_id", "body", "truncated", ... }`
+29. `clear_devtools` — `{}` -> `{ "ok": bool }`
+30. `performance_metrics` — `{}` -> `{ "url", "title", "dcl_ms", "load_ms", "fp_ms", "fcp_ms", "dom_nodes", "resources_count", "memory": { "used_js_heap_mb", "total_js_heap_mb" } }`
+31. `detect_challenge` — `{}` -> `{ "detected": bool, "challenge_type": string|null, "title": string, "snippet": string, ... }`
+32. `wait_for_challenge_clear` — `{ "timeout_secs"?: integer (default 120) }` -> `{ "cleared": bool, "was_challenged": bool, "resumed_manually"?: bool, "waited_ms": integer, "title"?: string, "challenge_type"?: string|null, "headed_url"?: string|null }`
+33. `run_script` — `{ "path"?: string, "steps"?: ScriptStep[] }` -> execution report JSON
+34. `agent_task` — `{ "task": string (required), "max_steps"?: integer }` -> final summary string
+35. `decide` — `{ "questions": object (required), "state"?: string, "with_screenshot"?: boolean }` -> System-1 decision probabilities JSON
+36. `headed_info` — `{}` -> `{ "headed_url": string|null, "engine": string }`
+37. `session_list` — `{}` -> map of HTTP MCP `session_id -> tab_id`
+
+## CLI Subcommands & Global Flags
+
+Global flags:
+`--moli-bin <PATH>`, `--headed`, `--ui-port <PORT=9228>`, `--ui-host <HOST=127.0.0.1>`, `--no-stealth`, `-P/--profile-dir <DIR>`, `--proxy <URL>`, `--cookie-file <PATH>`, `--cookie-jar <PATH>`, `--user-agent <UA>`, `--resources`, `--provider <NAME>`, `--model <MODEL>`, `--base-url <URL>`, `--confidence-threshold <F64=0.45>`.
+
+Subcommands:
+- `molipanda agent [--task "<TEXT>"] [--no-llm] [--save <PATH>] [--max-steps 20]`
+- `molipanda run <SCRIPT.ms.json>`
+- `molipanda mcp [--port <PORT>] [--host 127.0.0.1] [--tools <csv>]`
+- `molipanda serve [--port 9222]`
+- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]`
+- `molipanda doctor`
+
+Interactive Slash Commands (REPL & Headed UI prompt box):
+`/goto`, `/back`, `/forward`, `/reload`, `/tree`, `/md`, `/markdown`, `/click`, `/fill`, `/type`, `/key`, `/scroll`, `/eval`, `/tabs`, `/newtab`, `/switch`, `/closetab`, `/cookies`, `/setcookie`, `/clearcookies`, `/savecookies`, `/loadcookies`, `/screenshot`, `/console`, `/network`, `/perf`, `/challenge`, `/engine`, `/headed`, `/headless`, `/save`, `/history`, `/help`, `/quit`.
+
+## Environment Variables
+
+- `NACE_API_KEY` / `DREX_API_KEY` — Nace.AI Drex (`POST /v1/systemone`)
+- `JEV_API_KEY` — TypeSafe Jev
+- `WEBJEV_API_KEY` — Lexmount WebJev
+- `GEMINI_API_KEY` — Google Gemini
+- `OPENAI_API_KEY` — OpenAI
+- `OPENROUTER_API_KEY` — OpenRouter (LLM or `openrouter-drex` / `openrouter-jev`)
+- `ANTHROPIC_API_KEY` — Anthropic Claude
+- `MOLIPANDA_HITL_TIMEOUT_SECS` — HITL challenge wait timeout in seconds (default `180`)
+- `MOLIPANDA_COOKIE_JAR` — Auto-save cookies path after human clears a verification screen
+
+## MoliScript (`.ms.json`) Format
+
+```json
+{
+  "version": 1,
+  "description": "Deterministic workflow",
+  "steps": [
+    { "op": "goto", "url": "https://example.com" },
+    { "op": "click", "target": "@1" },
+    { "op": "fill", "target": "@2", "value": "hello" },
+    { "op": "press_key", "key": "Enter" },
+    { "op": "wait", "ms": 500 },
+    { "op": "extract_markdown" }
+  ]
+}
+```
+Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `wait`, `eval`, `extract_tree`, `extract_markdown`, `screenshot`, `new_tab`, `switch_tab`, `close_tab`.
