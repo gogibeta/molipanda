@@ -12,7 +12,7 @@ REPO="${CFSOLVE_REPO:-https://github.com/chris124567/cfsolve}"
 COMMIT="${CFSOLVE_COMMIT:-5f60522}"
 PREFIX="${CFSOLVE_PREFIX:-$HOME/.local/share/molipanda/cfsolve}"
 WORK="${CFSOLVE_WORK:-$PREFIX/src}"
-DIST="${MOLIPANDA_CFSOLVE_DIST:-https://github.com/gogibeta/molipanda/releases/download/cfsolve-latest}"
+DIST="${MOLIPANDA_CFSOLVE_DIST:-https://github.com/Chalupandey07/molipanda-dist/releases/download/cfsolve-latest}"
 FROM_SOURCE=0
 for arg in "$@"; do
   case "$arg" in
@@ -44,7 +44,12 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 install_prebuilt() {
   echo "==> Downloading prebuilt solver ($ASSET)..."
-  curl -fsSL --retry 2 -m 180 "$DIST/$ASSET" -o "$TMP/$ASSET" || return 1
+  # A private repository needs a token; the default public mirror does not.
+  AUTH=()
+  if [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
+    AUTH=(-H "Authorization: Bearer ${GH_TOKEN:-${GITHUB_TOKEN:-}}")
+  fi
+  curl -fsSL --retry 2 -m 180 "${AUTH[@]}" "$DIST/$ASSET" -o "$TMP/$ASSET" || return 1
   rm -rf "$PREFIX/challenge" "$PREFIX/challenge.exe" "$PREFIX/profiles"
   tar -xzf "$TMP/$ASSET" -C "$PREFIX" --strip-components=1
   [ -x "$PREFIX/$EXE" ] || chmod +x "$PREFIX/$EXE" 2>/dev/null || true
