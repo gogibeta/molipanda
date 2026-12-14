@@ -1,6 +1,6 @@
 [package]
 name = "molipanda"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 description = "Pure-Rust AI agent browser built on Moli: anti-detect stealth, native agent mode + script replay, headed interactive live-view, and stdio/HTTP MCP server"
 

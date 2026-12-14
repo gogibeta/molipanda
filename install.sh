@@ -82,7 +82,7 @@ fi
 
 if [ "$WITH_CFSOLVE" = 1 ]; then
   echo "==> Setting up the pure-Rust challenge solver"
-  "$INSTALL_DIR/molipanda" setup --install-cfsolve || \
+  PATH="$INSTALL_DIR:$PATH" "$INSTALL_DIR/molipanda" setup --install-cfsolve || \
     echo "note: solver setup incomplete; rerun: molipanda setup --install-cfsolve"
 fi
 
