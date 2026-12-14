@@ -1,0 +1,7 @@
+/target/
+**/*.rs.bk
+*.ms.json
+*.cookies.json
+.DS_Store
+*.log
+.env

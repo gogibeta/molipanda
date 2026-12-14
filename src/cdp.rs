@@ -1,0 +1,1252 @@
+use anyhow::{anyhow, Context, Result};
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+use crate::script::{MoliScript, ScriptStep};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InteractiveElement {
+    pub id: u32,
+    pub tag: String,
+    #[serde(default)]
+    pub input_type: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub href: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageSnapshot {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    pub elements: Vec<InteractiveElement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(rename = "type", default)]
+    pub target_type: String,
+    #[serde(rename = "webSocketDebuggerUrl", default)]
+    pub ws_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CookieEntry {
+    pub name: String,
+    pub value: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default = "default_path")]
+    pub path: String,
+    #[serde(default)]
+    pub expires: f64,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(rename = "httpOnly", default)]
+    pub http_only: bool,
+    #[serde(rename = "sameSite", default)]
+    pub same_site: Option<String>,
+}
+
+fn default_path() -> String {
+    "/".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CdpEvent {
+    pub method: String,
+    pub params: Value,
+}
+
+pub struct CdpSession {
+    tx: mpsc::UnboundedSender<String>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    next_id: AtomicU64,
+    events_tx: broadcast::Sender<CdpEvent>,
+    pub target_id: String,
+    _reader_handle: tokio::task::JoinHandle<()>,
+    _writer_handle: tokio::task::JoinHandle<()>,
+}
+
+impl CdpSession {
+    pub async fn connect(ws_url: &str, target_id: String) -> Result<Self> {
+        let (ws_stream, _) = connect_async(ws_url)
+            .await
+            .with_context(|| format!("Failed to connect CDP WebSocket: {}", ws_url))?;
+        let (mut write, mut read) = ws_stream.split();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let (events_tx, _) = broadcast::channel::<CdpEvent>(128);
+
+        let writer_handle = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if write.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let pending_clone = pending.clone();
+        let events_clone = events_tx.clone();
+        let reader_handle = tokio::spawn(async move {
+            while let Some(Ok(msg)) = read.next().await {
+                if let Message::Text(text) = msg {
+                    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                        if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
+                            let mut map = pending_clone.lock().await;
+                            if let Some(ch) = map.remove(&id) {
+                                if let Some(err) = val.get("error") {
+                                    let _ = ch.send(Err(anyhow!("CDP error: {}", err)));
+                                } else {
+                                    let res = val.get("result").cloned().unwrap_or(json!({}));
+                                    let _ = ch.send(Ok(res));
+                                }
+                            }
+                        } else if let Some(method) = val.get("method").and_then(|v| v.as_str()) {
+                            let params = val.get("params").cloned().unwrap_or(json!({}));
+                            let _ = events_clone.send(CdpEvent {
+                                method: method.to_string(),
+                                params,
+                            });
+                        }
+                    }
+                }
+            }
+            // Fail any pending calls on disconnect
+            let mut map = pending_clone.lock().await;
+            for (_, ch) in map.drain() {
+                let _ = ch.send(Err(anyhow!("CDP WebSocket disconnected")));
+            }
+        });
+
+        let session = Self {
+            tx,
+            pending,
+            next_id: AtomicU64::new(1),
+            events_tx,
+            target_id,
+            _reader_handle: reader_handle,
+            _writer_handle: writer_handle,
+        };
+
+        // Enable core CDP domains (ignore errors if a domain isn't strictly required)
+        let _ = session.send("Page.enable", json!({})).await;
+        let _ = session.send("Runtime.enable", json!({})).await;
+        let _ = session.send("Network.enable", json!({})).await;
+
+        Ok(session)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CdpEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub async fn send(&self, method: &str, params: Value) -> Result<Value> {
+        self.send_timeout(method, params, Duration::from_secs(30)).await
+    }
+
+    pub async fn send_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (otx, orx) = oneshot::channel();
+        {
+            let mut map = self.pending.lock().await;
+            map.insert(id, otx);
+        }
+        let payload = json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        self.tx
+            .send(payload.to_string())
+            .map_err(|_| anyhow!("CDP session channel closed"))?;
+
+        match tokio::time::timeout(timeout, orx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(anyhow!("CDP response channel dropped for {}", method)),
+            Err(_) => {
+                let mut map = self.pending.lock().await;
+                map.remove(&id);
+                Err(anyhow!("CDP timeout after {:?} on {}", timeout, method))
+            }
+        }
+    }
+}
+
+impl Drop for CdpSession {
+    fn drop(&mut self) {
+        self._reader_handle.abort();
+        self._writer_handle.abort();
+    }
+}
+
+pub struct BrowserController {
+    http_base: String,
+    http: reqwest::Client,
+    active_session: Mutex<Option<Arc<CdpSession>>>,
+    screencast_active: Mutex<bool>,
+}
+
+impl BrowserController {
+    pub async fn connect(http_base: String) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?;
+        let ctrl = Self {
+            http_base: http_base.trim_end_matches('/').to_string(),
+            http,
+            active_session: Mutex::new(None),
+            screencast_active: Mutex::new(false),
+        };
+        // Attach to initial page tab
+        let tabs = ctrl.list_tabs().await?;
+        if let Some(first) = tabs.first() {
+            ctrl.attach_tab(&first.id).await?;
+        } else {
+            ctrl.new_tab(Some("about:blank")).await?;
+        }
+        Ok(ctrl)
+    }
+
+    pub async fn list_tabs(&self) -> Result<Vec<TabInfo>> {
+        let url = format!("{}/json/list", self.http_base);
+        let tabs: Vec<TabInfo> = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .context("Failed to fetch /json/list from Moli")?
+            .json()
+            .await
+            .context("Failed to parse /json/list JSON")?;
+        Ok(tabs
+            .into_iter()
+            .filter(|t| t.target_type == "page" || t.target_type.is_empty())
+            .collect())
+    }
+
+    pub async fn active_tab_id(&self) -> Option<String> {
+        self.active_session
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| s.target_id.clone())
+    }
+
+    pub async fn attach_tab(&self, target_id: &str) -> Result<Arc<CdpSession>> {
+        let tabs = self.list_tabs().await?;
+        let tab = tabs
+            .iter()
+            .find(|t| t.id == target_id)
+            .ok_or_else(|| anyhow!("Tab not found: {}", target_id))?;
+        let ws_url = if tab.ws_url.is_empty() {
+            format!(
+                "{}/devtools/page/{}",
+                self.http_base.replace("http://", "ws://"),
+                tab.id
+            )
+        } else {
+            tab.ws_url.clone()
+        };
+        let session = Arc::new(CdpSession::connect(&ws_url, tab.id.clone()).await?);
+        *self.active_session.lock().await = Some(session.clone());
+        Ok(session)
+    }
+
+    pub async fn active_session(&self) -> Result<Arc<CdpSession>> {
+        if let Some(s) = self.active_session.lock().await.clone() {
+            return Ok(s);
+        }
+        let tabs = self.list_tabs().await?;
+        if let Some(first) = tabs.first() {
+            return self.attach_tab(&first.id).await;
+        }
+        let endpoint = format!("{}/json/new?about%3Ablank", self.http_base);
+        let resp = match self.http.put(&endpoint).send().await {
+            Ok(r) if r.status().is_success() => r,
+            _ => self.http.get(&endpoint).send().await?,
+        };
+        let tab: TabInfo = resp.json().await.context("Failed to parse /json/new response")?;
+        self.attach_tab(&tab.id).await
+    }
+
+    pub async fn new_tab(&self, url: Option<&str>) -> Result<TabInfo> {
+        let target_url = url.unwrap_or("about:blank");
+        let endpoint = format!(
+            "{}/json/new?{}",
+            self.http_base,
+            urlencoding::encode(target_url)
+        );
+        let resp = self.http.put(&endpoint).send().await;
+        let resp = match resp {
+            Ok(r) if r.status().is_success() => r,
+            _ => self.http.get(&endpoint).send().await?,
+        };
+        let tab: TabInfo = resp
+            .json()
+            .await
+            .context("Failed to parse /json/new response")?;
+        self.attach_tab(&tab.id).await?;
+        if target_url != "about:blank" {
+            // Give initial page a moment to settle
+            let _ = self.wait_document_ready(8000).await;
+        }
+        Ok(tab)
+    }
+
+    pub async fn switch_tab(&self, id_or_index: &str) -> Result<TabInfo> {
+        let tabs = self.list_tabs().await?;
+        let tab = if let Ok(idx) = id_or_index.parse::<usize>() {
+            tabs.get(idx)
+                .ok_or_else(|| anyhow!("Tab index {} out of range ({} tabs)", idx, tabs.len()))?
+        } else {
+            tabs.iter()
+                .find(|t| t.id == id_or_index || t.id.starts_with(id_or_index))
+                .ok_or_else(|| anyhow!("Tab '{}' not found", id_or_index))?
+        };
+        self.attach_tab(&tab.id).await?;
+        Ok(tab.clone())
+    }
+
+    pub async fn close_tab(&self, id_or_index: Option<&str>) -> Result<String> {
+        let tabs = self.list_tabs().await?;
+        let target_id = match id_or_index {
+            Some(spec) => {
+                if let Ok(idx) = spec.parse::<usize>() {
+                    tabs.get(idx)
+                        .map(|t| t.id.clone())
+                        .ok_or_else(|| anyhow!("Tab index {} out of range", idx))?
+                } else {
+                    tabs.iter()
+                        .find(|t| t.id == spec || t.id.starts_with(spec))
+                        .map(|t| t.id.clone())
+                        .ok_or_else(|| anyhow!("Tab '{}' not found", spec))?
+                }
+            }
+            None => self
+                .active_tab_id()
+                .await
+                .ok_or_else(|| anyhow!("No active tab to close"))?,
+        };
+
+        let endpoint = format!("{}/json/close/{}", self.http_base, target_id);
+        let _ = self.http.get(&endpoint).send().await;
+
+        // If we closed the active tab, switch to another remaining tab or open a blank one
+        if self.active_tab_id().await.as_deref() == Some(target_id.as_str()) {
+            *self.active_session.lock().await = None;
+            let remaining = self.list_tabs().await.unwrap_or_default();
+            if let Some(next) = remaining.iter().find(|t| t.id != target_id) {
+                let _ = self.attach_tab(&next.id).await;
+            } else {
+                let _ = self.new_tab(Some("about:blank")).await;
+            }
+        }
+        Ok(target_id)
+    }
+
+    pub async fn goto(&self, url: &str) -> Result<Value> {
+        let normalized = if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
+            url.to_string()
+        } else {
+            format!("https://{}", url)
+        };
+        let session = self.active_session().await?;
+        let mut rx = session.subscribe();
+        let res = session
+            .send("Page.navigate", json!({ "url": normalized }))
+            .await?;
+
+        // Wait for Page.loadEventFired or document.readyState == 'complete' (up to 12s)
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(rem.min(Duration::from_millis(500)), rx.recv()).await {
+                Ok(Ok(ev)) if ev.method == "Page.loadEventFired" => break,
+                _ => {
+                    if let Ok(state) = self.eval("document.readyState").await {
+                        if state.as_str() == Some("complete") {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // Small settle delay for post-load JS hydration
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok(res)
+    }
+
+    pub async fn wait_document_ready(&self, timeout_ms: u64) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(state) = self.eval("document.readyState").await {
+                if state.as_str() == Some("complete") || state.as_str() == Some("interactive") {
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn back(&self) -> Result<()> {
+        let _ = self.eval("window.history.back()").await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(())
+    }
+
+    pub async fn forward(&self) -> Result<()> {
+        let _ = self.eval("window.history.forward()").await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(())
+    }
+
+    pub async fn reload(&self) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session.send("Page.reload", json!({})).await?;
+        let _ = self.wait_document_ready(8000).await;
+        Ok(())
+    }
+
+    pub async fn eval(&self, expression: &str) -> Result<Value> {
+        let session = self.active_session().await?;
+        let res = session
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await?;
+        if let Some(exc) = res.get("exceptionDetails") {
+            return Err(anyhow!("JS exception: {}", exc));
+        }
+        Ok(res
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    /// Resolve `@12` or `[12]` semantic ref into `[data-mp-id="12"]`, or keep CSS selector as-is.
+    fn resolve_selector(target: &str) -> String {
+        let t = target.trim();
+        if let Some(rest) = t.strip_prefix('@') {
+            if rest.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
+                return format!(r#"[data-mp-id="{}"]"#, rest);
+            }
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            let inner = &t[1..t.len() - 1];
+            if inner.chars().all(|c| c.is_ascii_digit()) && !inner.is_empty() {
+                return format!(r#"[data-mp-id="{}"]"#, inner);
+            }
+        }
+        t.to_string()
+    }
+
+    fn is_mp_ref(target: &str) -> bool {
+        let t = target.trim();
+        if let Some(rest) = t.strip_prefix('@') {
+            return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            let inner = &t[1..t.len() - 1];
+            return !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit());
+        }
+        false
+    }
+
+    async fn ensure_mp_ids_if_needed(&self, target: &str) {
+        if Self::is_mp_ref(target) {
+            let has_any = self
+                .eval("Boolean(document.querySelector('[data-mp-id]'))")
+                .await
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !has_any {
+                let _ = self.extract_tree().await;
+            }
+        }
+    }
+
+    pub async fn click(&self, target: &str) -> Result<Value> {
+        self.ensure_mp_ids_if_needed(target).await;
+        let sel = Self::resolve_selector(target);
+        let sel_json = serde_json::to_string(&sel)?;
+        let js = format!(
+            r#"(() => {{
+                const el = document.querySelector({sel});
+                if (!el) return {{ ok: false, error: "Element not found: " + {sel} }};
+                try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (_) {{}}
+                try {{ el.focus(); }} catch (_) {{}}
+                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                el.click();
+                return {{
+                    ok: true,
+                    tag: el.tagName,
+                    text: (el.innerText || el.value || '').trim().slice(0, 80),
+                    x: rect ? rect.left + rect.width / 2 : 0,
+                    y: rect ? rect.top + rect.height / 2 : 0
+                }};
+            }})()"#,
+            sel = sel_json
+        );
+        let val = self.eval(&js).await?;
+        if val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Err(anyhow!(
+                "{}",
+                val.get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Click failed")
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok(val)
+    }
+
+    pub async fn fill(&self, target: &str, value: &str) -> Result<Value> {
+        self.ensure_mp_ids_if_needed(target).await;
+        let sel = Self::resolve_selector(target);
+        let sel_json = serde_json::to_string(&sel)?;
+        let val_json = serde_json::to_string(value)?;
+        let js = format!(
+            r#"(() => {{
+                const el = document.querySelector({sel});
+                if (!el) return {{ ok: false, error: "Element not found: " + {sel} }};
+                try {{ el.scrollIntoView({{ block: 'center' }}); }} catch (_) {{}}
+                try {{ el.focus(); }} catch (_) {{}}
+                const proto = el.tagName === 'TEXTAREA'
+                    ? window.HTMLTextAreaElement.prototype
+                    : window.HTMLInputElement.prototype;
+                const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (desc && desc.set) {{
+                    desc.set.call(el, {val});
+                }} else if (el.isContentEditable) {{
+                    el.innerText = {val};
+                }} else {{
+                    el.value = {val};
+                }}
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                return {{ ok: true, tag: el.tagName, name: el.name || el.id || '' }};
+            }})()"#,
+            sel = sel_json,
+            val = val_json
+        );
+        let res = self.eval(&js).await?;
+        if res.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+            return Err(anyhow!(
+                "{}",
+                res.get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Fill failed")
+            ));
+        }
+        Ok(res)
+    }
+
+    pub async fn type_text(&self, text: &str) -> Result<()> {
+        let session = self.active_session().await?;
+        if session
+            .send("Input.insertText", json!({ "text": text }))
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // Fallback: dispatch char events
+        for ch in text.chars() {
+            let s = ch.to_string();
+            let _ = session
+                .send(
+                    "Input.dispatchKeyEvent",
+                    json!({ "type": "keyDown", "text": s, "key": s }),
+                )
+                .await;
+            let _ = session
+                .send(
+                    "Input.dispatchKeyEvent",
+                    json!({ "type": "keyUp", "key": s }),
+                )
+                .await;
+        }
+        Ok(())
+    }
+
+    pub async fn press_key(&self, key: &str) -> Result<()> {
+        let session = self.active_session().await?;
+        let (k, code, vk, text) = match key.to_lowercase().as_str() {
+            "enter" | "return" => ("Enter", "Enter", 13, Some("\r")),
+            "tab" => ("Tab", "Tab", 9, None),
+            "escape" | "esc" => ("Escape", "Escape", 27, None),
+            "backspace" => ("Backspace", "Backspace", 8, None),
+            "delete" => ("Delete", "Delete", 46, None),
+            "arrowup" | "up" => ("ArrowUp", "ArrowUp", 38, None),
+            "arrowdown" | "down" => ("ArrowDown", "ArrowDown", 40, None),
+            "arrowleft" | "left" => ("ArrowLeft", "ArrowLeft", 37, None),
+            "arrowright" | "right" => ("ArrowRight", "ArrowRight", 39, None),
+            "space" | " " => (" ", "Space", 32, Some(" ")),
+            _ => (key, key, 0, if key.len() == 1 { Some(key) } else { None }),
+        };
+        let mut down = json!({
+            "type": "keyDown",
+            "key": k,
+            "code": code,
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+        });
+        if let Some(t) = text {
+            down["text"] = json!(t);
+        }
+        let _ = session.send("Input.dispatchKeyEvent", down).await;
+        let _ = session
+            .send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": k,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                    "nativeVirtualKeyCode": vk,
+                }),
+            )
+            .await;
+
+        // If Enter was pressed on a form input, also ensure form submit fires if needed
+        if k == "Enter" {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn mouse_click(&self, x: f64, y: f64, button: &str) -> Result<()> {
+        let session = self.active_session().await?;
+        let btn = match button {
+            "right" => "right",
+            "middle" => "middle",
+            _ => "left",
+        };
+        let _ = session
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseMoved", "x": x, "y": y }),
+            )
+            .await;
+        let _ = session
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mousePressed", "x": x, "y": y, "button": btn, "clickCount": 1 }),
+            )
+            .await;
+        let _ = session
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseReleased", "x": x, "y": y, "button": btn, "clickCount": 1 }),
+            )
+            .await;
+        Ok(())
+    }
+
+    pub async fn mouse_wheel(&self, x: f64, y: f64, dx: f64, dy: f64) -> Result<()> {
+        let session = self.active_session().await?;
+        let res = session
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy }),
+            )
+            .await;
+        if res.is_err() {
+            let _ = self
+                .eval(&format!("window.scrollBy({}, {})", dx, dy))
+                .await;
+        }
+        Ok(())
+    }
+
+    pub async fn scroll(&self, dx: f64, dy: f64) -> Result<()> {
+        let _ = self
+            .eval(&format!("window.scrollBy({}, {})", dx, dy))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn wait_for_selector(&self, selector: &str, timeout_ms: u64) -> Result<bool> {
+        let sel = Self::resolve_selector(selector);
+        let sel_json = serde_json::to_string(&sel)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        while tokio::time::Instant::now() < deadline {
+            let found = self
+                .eval(&format!("Boolean(document.querySelector({}))", sel_json))
+                .await
+                .unwrap_or(Value::Bool(false));
+            if found.as_bool() == Some(true) {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        Ok(false)
+    }
+
+    /// Labels interactive elements with `data-mp-id="1..N"` and returns a compact AI-ready tree.
+    pub async fn extract_tree(&self) -> Result<String> {
+        let js = r#"(() => {
+            const title = document.title || '';
+            const url = location.href || '';
+            // Clear previous labels
+            document.querySelectorAll('[data-mp-id]').forEach(el => el.removeAttribute('data-mp-id'));
+            const selectors = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [onclick], [contenteditable="true"]';
+            const els = Array.from(document.querySelectorAll(selectors));
+            const items = [];
+            let id = 1;
+            for (const el of els) {
+                if (id > 150) break;
+                const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+                el.setAttribute('data-mp-id', String(id));
+                const tag = el.tagName.toLowerCase();
+                const type = el.getAttribute('type') || '';
+                const name = el.getAttribute('name') || '';
+                const placeholder = el.getAttribute('placeholder') || '';
+                const aria = el.getAttribute('aria-label') || '';
+                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
+                const val = (tag === 'input' || tag === 'textarea' || tag === 'select')
+                    ? (type === 'password' ? (el.value ? '***' : '') : String(el.value || '').slice(0, 40))
+                    : '';
+                const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+                let desc = `[@${id}] <${tag}`;
+                if (type) desc += ` type=${type}`;
+                if (name) desc += ` name=${name}`;
+                if (placeholder) desc += ` placeholder="${placeholder}"`;
+                if (aria) desc += ` aria="${aria}"`;
+                desc += '>';
+                if (text) desc += ` "${text}"`;
+                if (val) desc += ` value="${val}"`;
+                if (href) desc += ` -> ${href}`;
+                items.push(desc);
+                id++;
+            }
+            const bodyText = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 2000);
+            return `Title: ${title}\nURL: ${url}\n\nInteractive Elements (${items.length}):\n${items.join('\n')}\n\nPage Text Snippet:\n${bodyText}`;
+        })()"#;
+        let val = self.eval(js).await?;
+        Ok(val.as_str().unwrap_or("").to_string())
+    }
+
+    pub async fn extract_snapshot(&self) -> Result<PageSnapshot> {
+        let js = r#"(() => {
+            const title = document.title || '';
+            const url = location.href || '';
+            document.querySelectorAll('[data-mp-id]').forEach(el => el.removeAttribute('data-mp-id'));
+            const selectors = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [onclick], [contenteditable="true"]';
+            const els = Array.from(document.querySelectorAll(selectors));
+            const elements = [];
+            let id = 1;
+            for (const el of els) {
+                if (id > 60) break;
+                const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+                el.setAttribute('data-mp-id', String(id));
+                const tag = el.tagName.toLowerCase();
+                const input_type = el.getAttribute('type') || '';
+                const name = el.getAttribute('name') || el.getAttribute('id') || '';
+                const placeholder = el.getAttribute('placeholder') || el.getAttribute('aria-label') || '';
+                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
+                const value = (tag === 'input' || tag === 'textarea' || tag === 'select')
+                    ? (input_type === 'password' ? (el.value ? '***' : '') : String(el.value || '').slice(0, 40))
+                    : '';
+                const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+                elements.push({ id, tag, input_type, name, placeholder, text, href, value });
+                id++;
+            }
+            const snippet = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 1800);
+            return { title, url, snippet, elements };
+        })()"#;
+        let val = self.eval(js).await?;
+        let snap: PageSnapshot = serde_json::from_value(val)
+            .context("Failed to parse PageSnapshot JSON")?;
+        Ok(snap)
+    }
+
+    pub async fn detect_challenge(&self) -> Result<Value> {
+        let js = r#"(() => {
+            const title = (document.title || '').trim();
+            const url = location.href || '';
+            const body = (document.body ? (document.body.innerText || document.body.textContent || '') : '').slice(0, 4000);
+            const html = (document.documentElement ? document.documentElement.innerHTML : '').slice(0, 12000).toLowerCase();
+            const lowTitle = title.toLowerCase();
+            const lowBody = body.toLowerCase();
+
+            const tsInput = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
+            const tsToken = tsInput ? String(tsInput.value || '') : '';
+            const hasTsWidget = Boolean(
+                tsInput ||
+                document.querySelector('.cf-turnstile, [data-sitekey][data-callback], iframe[src*="challenges.cloudflare.com"]') ||
+                html.includes('challenges.cloudflare.com/turnstile')
+            );
+
+            let vendor = null;
+            let challenge_type = null;
+            if (hasTsWidget || lowTitle.includes('just a moment') || lowBody.includes('verify you are human') || lowBody.includes('checking your browser')) {
+                vendor = 'cloudflare';
+                challenge_type = hasTsWidget ? 'turnstile' : 'interstitial';
+            } else if (url.includes('/sorry/') || lowBody.includes('unusual traffic from your computer network')) {
+                vendor = 'google';
+                challenge_type = 'google_sorry';
+            } else if (document.querySelector('.g-recaptcha, iframe[src*="google.com/recaptcha"]') || html.includes('recaptcha/api.js')) {
+                vendor = 'google';
+                challenge_type = 'recaptcha';
+            } else if (document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]') || html.includes('js.hcaptcha.com')) {
+                vendor = 'hcaptcha';
+                challenge_type = 'hcaptcha';
+            } else if (html.includes('geo.captcha-delivery.com') || html.includes('datadome')) {
+                vendor = 'datadome';
+                challenge_type = 'interstitial';
+            } else if (html.includes('perimeterx') || html.includes('_pxhd') || lowBody.includes('press & hold')) {
+                vendor = 'perimeterx';
+                challenge_type = 'press_and_hold';
+            } else if (lowBody.includes('access denied') && html.includes('akamai')) {
+                vendor = 'akamai';
+                challenge_type = 'waf_block';
+            }
+
+            return {
+                detected: vendor !== null,
+                vendor,
+                challenge_type,
+                turnstile_widget: hasTsWidget,
+                turnstile_token_present: tsToken.length > 0,
+                turnstile_token_len: tsToken.length,
+                title,
+                url,
+                snippet: body.replace(/\s+/g, ' ').trim().slice(0, 300)
+            };
+        })()"#;
+        self.eval(js).await
+    }
+
+    pub async fn fast_page_data(&self, max_chars: usize) -> Result<Value> {
+        let cap = max_chars.clamp(500, 32000);
+        let js = format!(r#"(() => {{
+            const title = document.title || '';
+            const url = location.href || '';
+            document.querySelectorAll('[data-mp-id]').forEach(el => el.removeAttribute('data-mp-id'));
+            const selectors = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
+            const els = Array.from(document.querySelectorAll(selectors));
+            const items = [];
+            let id = 1;
+            for (const el of els) {{
+                if (id > 50) break;
+                const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
+                el.setAttribute('data-mp-id', String(id));
+                const tag = el.tagName.toLowerCase();
+                const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
+                const name = el.getAttribute('name') || el.getAttribute('placeholder') || '';
+                items.push(`[@${{id}}] <${{tag}}${{name ? ' ' + name : ''}}>${{text ? ' "' + text + '"' : ''}}${{href ? ' -> ' + href : ''}}`);
+                id++;
+            }}
+            const fullText = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
+                .replace(/\s+/g, ' ').trim();
+            const low = (title + ' ' + fullText.slice(0, 1200)).toLowerCase();
+            const challenge = low.includes('just a moment') || low.includes('unusual traffic') || low.includes('verify you are human') || Boolean(document.querySelector('.cf-turnstile, .g-recaptcha, .h-captcha'));
+            return {{
+                title,
+                url,
+                challenge_detected: challenge,
+                visible_text_len: fullText.length,
+                bounded_text: fullText.slice(0, {cap}),
+                elements_count: items.length,
+                interactive_tree: items.join('\n')
+            }};
+        }})()"#, cap = cap);
+        self.eval(&js).await
+    }
+
+    pub async fn extract_markdown(&self) -> Result<String> {
+        let js = r#"(() => {
+            const title = document.title || '';
+            const url = location.href || '';
+            const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'IFRAME']);
+            function walk(node) {
+                if (!node) return '';
+                if (node.nodeType === 3) {
+                    return (node.nodeValue || '').replace(/\s+/g, ' ');
+                }
+                if (node.nodeType !== 1) return '';
+                const tag = node.tagName;
+                if (skip.has(tag)) return '';
+                const children = Array.from(node.childNodes).map(walk).join('');
+                switch (tag) {
+                    case 'H1': return `\n# ${children.trim()}\n`;
+                    case 'H2': return `\n## ${children.trim()}\n`;
+                    case 'H3': return `\n### ${children.trim()}\n`;
+                    case 'H4': return `\n#### ${children.trim()}\n`;
+                    case 'P': case 'DIV': case 'SECTION': case 'ARTICLE':
+                        return children.trim() ? `\n${children.trim()}\n` : '';
+                    case 'BR': return '\n';
+                    case 'LI': return `\n- ${children.trim()}`;
+                    case 'A': {
+                        const href = node.getAttribute('href') || '';
+                        const txt = children.trim();
+                        return txt && href ? `[${txt}](${href})` : txt;
+                    }
+                    case 'CODE': return `\`${children.trim()}\``;
+                    case 'PRE': return `\n\`\`\`\n${node.textContent || ''}\n\`\`\`\n`;
+                    case 'STRONG': case 'B': return children.trim() ? `**${children.trim()}**` : '';
+                    default: return children;
+                }
+            }
+            const md = walk(document.body || document.documentElement)
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+            return `# ${title}\nSource: ${url}\n\n${md}`.slice(0, 12000);
+        })()"#;
+        let val = self.eval(js).await?;
+        Ok(val.as_str().unwrap_or("").to_string())
+    }
+
+    pub async fn screenshot_base64(&self, full_page: bool) -> Result<String> {
+        let session = self.active_session().await?;
+        let mut params = json!({ "format": "png" });
+        if full_page {
+            params["captureBeyondViewport"] = json!(true);
+        }
+        let res = session.send("Page.captureScreenshot", params).await?;
+        res.get("data")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| anyhow!("No screenshot data returned by Moli"))
+    }
+
+    pub async fn screenshot_to_file(&self, path: &Path, full_page: bool) -> Result<usize> {
+        let b64 = self.screenshot_base64(full_page).await?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .context("Failed to decode PNG base64")?;
+        std::fs::write(path, &bytes)
+            .with_context(|| format!("Failed to write screenshot to {}", path.display()))?;
+        Ok(bytes.len())
+    }
+
+    pub async fn start_screencast(&self) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session
+            .send(
+                "Page.startScreencast",
+                json!({ "format": "jpeg", "quality": 75, "maxWidth": 1280, "maxHeight": 800 }),
+            )
+            .await;
+        *self.screencast_active.lock().await = true;
+        Ok(())
+    }
+
+    pub async fn stop_screencast(&self) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session.send("Page.stopScreencast", json!({})).await;
+        *self.screencast_active.lock().await = false;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub async fn ack_screencast(&self, session_id: u64) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session
+            .send("Page.screencastFrameAck", json!({ "sessionId": session_id }))
+            .await;
+        Ok(())
+    }
+
+    pub async fn get_cookies(&self) -> Result<Vec<CookieEntry>> {
+        let session = self.active_session().await?;
+        let res = match session.send("Network.getAllCookies", json!({})).await {
+            Ok(v) => v,
+            Err(_) => match session.send("Storage.getCookies", json!({})).await {
+                Ok(v) => v,
+                Err(_) => session.send("Network.getCookies", json!({})).await?,
+            },
+        };
+        let cookies = res
+            .get("cookies")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(vec![]));
+        let parsed: Vec<CookieEntry> = serde_json::from_value(cookies).unwrap_or_default();
+        Ok(parsed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_cookie(
+        &self,
+        name: &str,
+        value: &str,
+        domain: Option<&str>,
+        path: Option<&str>,
+        url: Option<&str>,
+        secure: Option<bool>,
+        http_only: Option<bool>,
+    ) -> Result<()> {
+        let session = self.active_session().await?;
+        let mut params = json!({
+            "name": name,
+            "value": value,
+            "path": path.unwrap_or("/"),
+        });
+        if let Some(d) = domain {
+            if !d.is_empty() {
+                params["domain"] = json!(d);
+            }
+        }
+        if let Some(u) = url {
+            if !u.is_empty() {
+                params["url"] = json!(u);
+            }
+        } else if domain.is_none() {
+            // Default to current page URL if neither url nor domain was specified
+            if let Ok(cur) = self.eval("location.href").await {
+                if let Some(s) = cur.as_str() {
+                    if s.starts_with("http") {
+                        params["url"] = json!(s);
+                    }
+                }
+            }
+        }
+        if let Some(s) = secure {
+            params["secure"] = json!(s);
+        }
+        if let Some(h) = http_only {
+            params["httpOnly"] = json!(h);
+        }
+        let _ = session.send("Network.setCookie", params).await?;
+        Ok(())
+    }
+
+    pub async fn clear_cookies(&self) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session.send("Network.clearBrowserCookies", json!({})).await;
+        Ok(())
+    }
+
+    pub async fn save_cookies_file(&self, path: &Path) -> Result<usize> {
+        let cookies = self.get_cookies().await?;
+        let count = cookies.len();
+        let json = serde_json::to_string_pretty(&cookies)?;
+        std::fs::write(path, json)
+            .with_context(|| format!("Failed to save cookies to {}", path.display()))?;
+        Ok(count)
+    }
+
+    pub async fn load_cookies_file(&self, path: &Path) -> Result<usize> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read cookies from {}", path.display()))?;
+        let cookies: Vec<CookieEntry> = serde_json::from_str(&raw)
+            .with_context(|| format!("Failed to parse cookies JSON from {}", path.display()))?;
+        let mut loaded = 0usize;
+        for c in &cookies {
+            let domain = if c.domain.is_empty() {
+                None
+            } else {
+                Some(c.domain.as_str())
+            };
+            if self
+                .set_cookie(
+                    &c.name,
+                    &c.value,
+                    domain,
+                    Some(&c.path),
+                    None,
+                    Some(c.secure),
+                    Some(c.http_only),
+                )
+                .await
+                .is_ok()
+            {
+                loaded += 1;
+            }
+        }
+        Ok(loaded)
+    }
+
+    pub async fn replay_script(&self, script: &MoliScript) -> Result<Vec<Value>> {
+        let mut outputs = Vec::new();
+        for (idx, step) in script.steps.iter().enumerate() {
+            let out = match step {
+                ScriptStep::Goto { url } => {
+                    self.goto(url).await?;
+                    json!({ "step": idx, "op": "goto", "url": url, "ok": true })
+                }
+                ScriptStep::NewTab { url } => {
+                    let tab = self.new_tab(url.as_deref()).await?;
+                    json!({ "step": idx, "op": "new_tab", "tab": tab })
+                }
+                ScriptStep::SwitchTab { target } => {
+                    let tab = self.switch_tab(target).await?;
+                    json!({ "step": idx, "op": "switch_tab", "tab": tab })
+                }
+                ScriptStep::CloseTab { target } => {
+                    let closed = self.close_tab(target.as_deref()).await?;
+                    json!({ "step": idx, "op": "close_tab", "closed": closed })
+                }
+                ScriptStep::Back => {
+                    self.back().await?;
+                    json!({ "step": idx, "op": "back", "ok": true })
+                }
+                ScriptStep::Forward => {
+                    self.forward().await?;
+                    json!({ "step": idx, "op": "forward", "ok": true })
+                }
+                ScriptStep::Reload => {
+                    self.reload().await?;
+                    json!({ "step": idx, "op": "reload", "ok": true })
+                }
+                ScriptStep::Click { target } => {
+                    let r = self.click(target).await?;
+                    json!({ "step": idx, "op": "click", "target": target, "result": r })
+                }
+                ScriptStep::Fill { target, value } => {
+                    let r = self.fill(target, value).await?;
+                    json!({ "step": idx, "op": "fill", "target": target, "result": r })
+                }
+                ScriptStep::Type { text } => {
+                    self.type_text(text).await?;
+                    json!({ "step": idx, "op": "type", "ok": true })
+                }
+                ScriptStep::PressKey { key } => {
+                    self.press_key(key).await?;
+                    json!({ "step": idx, "op": "press_key", "key": key, "ok": true })
+                }
+                ScriptStep::Scroll { dx, dy } => {
+                    self.scroll(*dx, *dy).await?;
+                    json!({ "step": idx, "op": "scroll", "ok": true })
+                }
+                ScriptStep::Wait { ms } => {
+                    tokio::time::sleep(Duration::from_millis(*ms)).await;
+                    json!({ "step": idx, "op": "wait", "ms": ms })
+                }
+                ScriptStep::WaitSelector {
+                    selector,
+                    timeout_ms,
+                } => {
+                    let found = self
+                        .wait_for_selector(selector, timeout_ms.unwrap_or(10000))
+                        .await?;
+                    json!({ "step": idx, "op": "wait_selector", "selector": selector, "found": found })
+                }
+                ScriptStep::Eval { script: js } => {
+                    let v = self.eval(js).await?;
+                    json!({ "step": idx, "op": "eval", "value": v })
+                }
+                ScriptStep::ExtractMarkdown => {
+                    let md = self.extract_markdown().await?;
+                    json!({ "step": idx, "op": "extract_markdown", "markdown": md })
+                }
+                ScriptStep::ExtractTree => {
+                    let tree = self.extract_tree().await?;
+                    json!({ "step": idx, "op": "extract_tree", "tree": tree })
+                }
+                ScriptStep::Screenshot { path } => {
+                    let bytes = self.screenshot_to_file(Path::new(path), false).await?;
+                    json!({ "step": idx, "op": "screenshot", "path": path, "bytes": bytes })
+                }
+                ScriptStep::SetCookie {
+                    name,
+                    value,
+                    domain,
+                    path,
+                    url,
+                    secure,
+                    http_only,
+                } => {
+                    self.set_cookie(
+                        name,
+                        value,
+                        domain.as_deref(),
+                        path.as_deref(),
+                        url.as_deref(),
+                        *secure,
+                        *http_only,
+                    )
+                    .await?;
+                    json!({ "step": idx, "op": "set_cookie", "name": name, "ok": true })
+                }
+                ScriptStep::SaveCookies { path } => {
+                    let n = self.save_cookies_file(Path::new(path)).await?;
+                    json!({ "step": idx, "op": "save_cookies", "path": path, "count": n })
+                }
+                ScriptStep::LoadCookies { path } => {
+                    let n = self.load_cookies_file(Path::new(path)).await?;
+                    json!({ "step": idx, "op": "load_cookies", "path": path, "loaded": n })
+                }
+            };
+            outputs.push(out);
+        }
+        Ok(outputs)
+    }
+
+    pub async fn auto_load_profile_cookies(&self, profile_dir: Option<&Path>) {
+        if let Some(dir) = profile_dir {
+            let p = dir.join("molipanda_cookies.json");
+            if p.exists() {
+                let _ = self.load_cookies_file(&p).await;
+            }
+        }
+    }
+
+    pub async fn auto_save_profile_cookies(&self, profile_dir: Option<&Path>) {
+        if let Some(dir) = profile_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let p = dir.join("molipanda_cookies.json");
+            let _ = self.save_cookies_file(&p).await;
+        }
+    }
+
+    pub async fn graceful_close(&self) {
+        if let Ok(session) = self.active_session().await {
+            let _ = session
+                .send_timeout("Browser.close", json!({}), Duration::from_millis(800))
+                .await;
+        }
+    }
+}
