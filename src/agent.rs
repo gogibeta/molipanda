@@ -442,6 +442,8 @@ impl AgentSession {
         }
 
         let mut history: Vec<String> = Vec::new();
+        let mut prev_url = String::new();
+        let mut prev_elem_set: std::collections::HashSet<String> = std::collections::HashSet::new();
         for step in 1..=max_steps {
             let snap = self.browser.extract_snapshot().await?;
             let mut criteria = Map::new();
@@ -481,6 +483,31 @@ impl AgentSession {
                 elem_lines.push(format!("[@{}] {}", el.id, desc));
             }
 
+            // Token-saving DOM delta diffing when staying on the same URL
+            let (elem_section, snippet_section) = if snap.url == prev_url && !prev_elem_set.is_empty() {
+                let changed: Vec<String> = elem_lines
+                    .iter()
+                    .filter(|l| !prev_elem_set.contains(*l))
+                    .cloned()
+                    .collect();
+                let unchanged_cnt = elem_lines.len().saturating_sub(changed.len());
+                let el_txt = if changed.is_empty() {
+                    format!("({} unchanged elements; same page)", unchanged_cnt)
+                } else {
+                    format!(
+                        "({} unchanged; {} changed/new):\n{}",
+                        unchanged_cnt,
+                        changed.len(),
+                        changed.join("\n")
+                    )
+                };
+                (el_txt, snap.snippet.chars().take(450).collect::<String>())
+            } else {
+                (elem_lines.join("\n"), snap.snippet.clone())
+            };
+            prev_url = snap.url.clone();
+            prev_elem_set = elem_lines.iter().cloned().collect();
+
             let state = format!(
                 "Task: {}\nTitle: {}\nURL: {}\nPrevious steps: {}\n\nInteractive Elements:\n{}\n\nPage Text:\n{}",
                 task,
@@ -491,8 +518,8 @@ impl AgentSession {
                 } else {
                     history.join(" -> ")
                 },
-                elem_lines.join("\n"),
-                snap.snippet
+                elem_section,
+                snippet_section
             );
 
             let screenshot_uri = if dec.cfg.multimodal {
@@ -543,6 +570,24 @@ impl AgentSession {
             }
 
             if conf < dec.cfg.confidence_threshold {
+                if self.llm.is_some() {
+                    emit(
+                        &events,
+                        AgentEvent {
+                            kind: "step".to_string(),
+                            step,
+                            engine: engine.clone(),
+                            action: "escalate_system2".to_string(),
+                            confidence: Some(conf),
+                            detail: format!(
+                                "System-1 confidence {:.1}% < {:.0}%; escalating remaining steps to System-2 LLM",
+                                conf * 100.0,
+                                dec.cfg.confidence_threshold * 100.0
+                            ),
+                        },
+                    );
+                    return self.run_llm_task(task, max_steps.saturating_sub(step).max(3), events).await;
+                }
                 let msg = format!(
                     "Low confidence ({:.1}% < {:.0}%) for choice '{}'. Paused for human takeover in Headed UI.",
                     conf * 100.0,

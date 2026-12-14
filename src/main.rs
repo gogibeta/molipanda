@@ -142,7 +142,7 @@ impl AiOpts {
         // If user explicitly picked a System-1 decision provider, only also load LLM if an LLM key exists in env (as optional text helper)
         let provider_lower = self.provider.as_deref().map(|s| s.to_lowercase());
         let llm_provider_override = match provider_lower.as_deref() {
-            Some("drex") | Some("nace") | Some("jev") | Some("webjev") => None,
+            Some("drex") | Some("nace") | Some("jev") | Some("webjev") | Some("openrouter-drex") | Some("openrouter-jev") => None,
             other => other,
         };
         let llm_model_override = if decision.is_some() {

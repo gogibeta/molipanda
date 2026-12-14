@@ -512,23 +512,49 @@ impl BrowserController {
         let sel_json = serde_json::to_string(&sel)?;
         let js = format!(
             r#"(() => {{
-                const el = document.querySelector({sel});
+                function queryDeep(root, s) {{
+                    const direct = root.querySelector(s);
+                    if (direct) return direct;
+                    const all = root.querySelectorAll('*');
+                    for (const node of all) {{
+                        if (node.shadowRoot) {{
+                            const f = queryDeep(node.shadowRoot, s);
+                            if (f) return f;
+                        }}
+                        if (node.tagName === 'IFRAME') {{
+                            try {{
+                                if (node.contentDocument) {{
+                                    const f = queryDeep(node.contentDocument, s);
+                                    if (f) return f;
+                                }}
+                            }} catch (_) {{}}
+                        }}
+                    }}
+                    return null;
+                }}
+                const el = queryDeep(document, {sel});
                 if (!el) return {{ ok: false, error: "Element not found: " + {sel} }};
                 try {{ el.scrollIntoView({{ block: 'center', inline: 'center' }}); }} catch (_) {{}}
-                try {{ el.focus(); }} catch (_) {{}}
                 const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-                el.click();
+                const x = rect ? rect.left + rect.width / 2 : 0;
+                const y = rect ? rect.top + rect.height / 2 : 0;
+                const visible = Boolean(rect && rect.width > 0 && rect.height > 0 && x > 0 && y > 0 && x < window.innerWidth && y < window.innerHeight);
+                if (!visible) {{
+                    try {{ el.focus(); }} catch (_) {{}}
+                    el.click();
+                }}
                 return {{
                     ok: true,
+                    trusted_pending: visible,
                     tag: el.tagName,
                     text: (el.innerText || el.value || '').trim().slice(0, 80),
-                    x: rect ? rect.left + rect.width / 2 : 0,
-                    y: rect ? rect.top + rect.height / 2 : 0
+                    x,
+                    y
                 }};
             }})()"#,
             sel = sel_json
         );
-        let val = self.eval(&js).await?;
+        let mut val = self.eval(&js).await?;
         if val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
             return Err(anyhow!(
                 "{}",
@@ -536,6 +562,17 @@ impl BrowserController {
                     .and_then(|v| v.as_str())
                     .unwrap_or("Click failed")
             ));
+        }
+        // Dispatch native CDP Input.dispatchMouseEvent (isTrusted: true) when element has valid viewport box
+        if val.get("trusted_pending").and_then(|v| v.as_bool()) == Some(true) {
+            let x = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let y = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if self.mouse_click(x, y, "left").await.is_ok() {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("trusted".to_string(), json!(true));
+                    obj.remove("trusted_pending");
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         Ok(val)
@@ -732,7 +769,20 @@ impl BrowserController {
             // Clear previous labels
             document.querySelectorAll('[data-mp-id]').forEach(el => el.removeAttribute('data-mp-id'));
             const selectors = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [onclick], [contenteditable="true"]';
-            const els = Array.from(document.querySelectorAll(selectors));
+            const els = [];
+            function walkRoot(root) {
+                if (!root) return;
+                try {
+                    root.querySelectorAll(selectors).forEach(e => els.push(e));
+                    root.querySelectorAll('*').forEach(node => {
+                        if (node.shadowRoot) walkRoot(node.shadowRoot);
+                        if (node.tagName === 'IFRAME') {
+                            try { if (node.contentDocument) walkRoot(node.contentDocument); } catch (_) {}
+                        }
+                    });
+                } catch (_) {}
+            }
+            walkRoot(document);
             const items = [];
             let id = 1;
             for (const el of els) {
@@ -778,7 +828,20 @@ impl BrowserController {
             const url = location.href || '';
             document.querySelectorAll('[data-mp-id]').forEach(el => el.removeAttribute('data-mp-id'));
             const selectors = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [onclick], [contenteditable="true"]';
-            const els = Array.from(document.querySelectorAll(selectors));
+            const els = [];
+            function walkRoot(root) {
+                if (!root) return;
+                try {
+                    root.querySelectorAll(selectors).forEach(e => els.push(e));
+                    root.querySelectorAll('*').forEach(node => {
+                        if (node.shadowRoot) walkRoot(node.shadowRoot);
+                        if (node.tagName === 'IFRAME') {
+                            try { if (node.contentDocument) walkRoot(node.contentDocument); } catch (_) {}
+                        }
+                    });
+                } catch (_) {}
+            }
+            walkRoot(document);
             const elements = [];
             let id = 1;
             for (const el of els) {
@@ -874,7 +937,20 @@ impl BrowserController {
             const url = location.href || '';
             document.querySelectorAll('[data-mp-id]').forEach(el => el.removeAttribute('data-mp-id'));
             const selectors = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"]';
-            const els = Array.from(document.querySelectorAll(selectors));
+            const els = [];
+            function walkRoot(root) {{
+                if (!root) return;
+                try {{
+                    root.querySelectorAll(selectors).forEach(e => els.push(e));
+                    root.querySelectorAll('*').forEach(node => {{
+                        if (node.shadowRoot) walkRoot(node.shadowRoot);
+                        if (node.tagName === 'IFRAME') {{
+                            try {{ if (node.contentDocument) walkRoot(node.contentDocument); }} catch (_) {{}}
+                        }}
+                    }});
+                }} catch (_) {{}}
+            }}
+            walkRoot(document);
             const items = [];
             let id = 1;
             for (const el of els) {{

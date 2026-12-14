@@ -40,6 +40,29 @@ impl DecisionConfig {
     ) -> Option<Self> {
         let prov = provider_override.map(|s| s.to_lowercase());
         match prov.as_deref() {
+            Some("openrouter-drex") | Some("openrouter-jev") => {
+                let base = base_url_override
+                    .map(|s| s.to_string())
+                    .or_else(|| std::env::var("OPENROUTER_API_BASE").ok())
+                    .unwrap_or_else(|| "https://openrouter.ai/api/v1".to_string());
+                let key = std::env::var("OPENROUTER_API_KEY")
+                    .ok()
+                    .filter(|s| !s.is_empty());
+                let default_m = if prov.as_deref() == Some("openrouter-jev") {
+                    "typesafe/jev-latest"
+                } else {
+                    "nace/drex-latest"
+                };
+                let model = model_override.unwrap_or(default_m).to_string();
+                return Some(Self {
+                    provider: DecisionProvider::Drex,
+                    base_url: base.trim_end_matches('/').to_string(),
+                    api_key: key,
+                    model,
+                    multimodal: true,
+                    confidence_threshold,
+                });
+            }
             Some("drex") | Some("nace") => {
                 let base = base_url_override
                     .map(|s| s.to_string())

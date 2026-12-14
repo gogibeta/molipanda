@@ -30,7 +30,7 @@ gh api repos/gogibeta/molipanda/contents/install.sh -H "Accept: application/vnd.
 ```
 Or download directly with `gh`:
 ```bash
-gh release download v0.2.0 --repo gogibeta/molipanda --pattern "molipanda-linux-x86_64.tar.gz"
+gh release download v0.3.0 --repo gogibeta/molipanda --pattern "molipanda-linux-x86_64.tar.gz"
 tar -xzf molipanda-linux-x86_64.tar.gz
 install -m 755 molipanda ~/.local/bin/molipanda
 ```
@@ -110,3 +110,11 @@ molipanda --headed --ui-port 9228 --provider drex -P ~/.molipanda-prof mcp --por
 - **Multi-tab RAM**: `+6.35 MB` per additional tab (`122.14 MB` total for 5 tabs)
 - **17-site real-world suite**: `0.57 s` avg DCL, `204.47 MB` avg settled RAM, releases memory between sites
 - **MCP tool discovery**: 30 tools in `5,835` bytes (~`1,459` tokens)
+
+## Low-Token AI Agent Architecture (v0.3.0)
+- **Headless + Headed Dual Mode**: Default headless (15.4 MB idle RAM, 41 ms cold start) or `--headed` live interactive UI with inline AI prompt box, manual mouse/keyboard control, and runtime `/headed` / `/headless` switching.
+- **85%+ Pruned Shadow DOM & Same-Origin Iframe Tree**: Pierces open Shadow DOMs and same-origin iframes into compact numbered `[@id]` refs.
+- **DOM Delta Diffing**: On repeat steps on the same URL, sends only changed/new interactive elements to cut repeat-step token consumption.
+- **Native `isTrusted: true` CDP Clicks**: Dispatches native `Input.dispatchMouseEvent` (`mouseMoved` -> `mousePressed` -> `mouseReleased`) at element center coordinates (with automatic JS fallback).
+- **System-1 + System-2 Hybrid Routing**: Drex (`drex-max-v2`/`drex-latest`), TypeSafe Jev (`jev-1.14`), Lexmount WebJev (`WebJev-35B-A3B`), or OpenRouter Decisions (`openrouter-drex`/`openrouter-jev`) handle fast single-pass decisions (~171 ms, zero output tokens); low-confidence steps automatically escalate to a configured System-2 LLM or pause for human takeover in the Headed UI.
+- **Works Without Any AI Keys Too**: Full CLI (`fetch`, `run`, `doctor`), `--no-llm` REPL, Headed UI manual browsing, and 30-tool MCP server work out of the box with zero API keys.
