@@ -361,6 +361,7 @@ pub struct BrowserController {
     http_base: String,
     http: reqwest::Client,
     active_session: Mutex<Option<Arc<CdpSession>>>,
+    sessions: Mutex<HashMap<String, Arc<CdpSession>>>,
     screencast_active: Mutex<bool>,
 }
 
@@ -373,6 +374,7 @@ impl BrowserController {
             http_base: http_base.trim_end_matches('/').to_string(),
             http,
             active_session: Mutex::new(None),
+            sessions: Mutex::new(HashMap::new()),
             screencast_active: Mutex::new(false),
         };
         // Attach to initial page tab
@@ -411,6 +413,12 @@ impl BrowserController {
     }
 
     pub async fn attach_tab(&self, target_id: &str) -> Result<Arc<CdpSession>> {
+        if let Some(cached) = self.sessions.lock().await.get(target_id).cloned() {
+            if !cached.tx.is_closed() {
+                *self.active_session.lock().await = Some(cached.clone());
+                return Ok(cached);
+            }
+        }
         let tabs = self.list_tabs().await?;
         let tab = tabs
             .iter()
@@ -426,6 +434,7 @@ impl BrowserController {
             tab.ws_url.clone()
         };
         let session = Arc::new(CdpSession::connect(&ws_url, tab.id.clone()).await?);
+        self.sessions.lock().await.insert(tab.id.clone(), session.clone());
         *self.active_session.lock().await = Some(session.clone());
         Ok(session)
     }
@@ -506,6 +515,7 @@ impl BrowserController {
                 .ok_or_else(|| anyhow!("No active tab to close"))?,
         };
 
+        self.sessions.lock().await.remove(&target_id);
         let endpoint = format!("{}/json/close/{}", self.http_base, target_id);
         let _ = self.http.get(&endpoint).send().await;
 
