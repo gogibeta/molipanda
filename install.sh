@@ -13,12 +13,13 @@ set -euo pipefail
 REPO="${MOLIPANDA_REPO:-gogibeta/molipanda}"
 VERSION="${MOLIPANDA_VERSION:-latest}"
 INSTALL_DIR="${MOLIPANDA_INSTALL_DIR:-$HOME/.local/bin}"
-FROM_SOURCE=0; WITH_CFSOLVE=1; WITH_MOLI=1
+FROM_SOURCE=0; WITH_CFSOLVE=1; WITH_MOLI=1; FORCE_MOLI=0
 for arg in "$@"; do
   case "$arg" in
     --from-source) FROM_SOURCE=1 ;;
     --no-cfsolve)  WITH_CFSOLVE=0 ;;
     --no-moli)     WITH_MOLI=0 ;;
+    --force-moli)  FORCE_MOLI=1 ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -61,7 +62,7 @@ else
 fi
 echo "==> Installed $INSTALL_DIR/molipanda"
 
-if [ "$WITH_MOLI" = 1 ] && ! command -v moli >/dev/null 2>&1 && [ ! -x "$INSTALL_DIR/moli" ]; then
+if [ "$WITH_MOLI" = 1 ] && { [ "$FORCE_MOLI" = 1 ] || { ! command -v moli >/dev/null 2>&1 && [ ! -x "$INSTALL_DIR/moli" ]; }; }; then
   echo "==> Installing the Moli engine..."
   MOLI_ASSET=""
   case "$PLATFORM/$TARGET_ARCH" in

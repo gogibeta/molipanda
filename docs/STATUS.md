@@ -62,6 +62,21 @@ solve, so the agent can immediately act on the next page.
 
 ## Install test (fresh HOME, 2026-12-14)
 
+Two clean runs on InstaBox:
+
+| Scenario | Result |
+|---|---|
+| **No build tools** (PATH masked: cargo/git/cmake/nasm absent) | prebuilt solver downloaded, `status ready`, **794-char token**, basescan **7 s**, signup `solved: true` |
+| **Fresh machine** (empty HOME, no moli) | installer built molipanda (43 s) and installed **moli 1.1.31** from lexmount releases |
+| Real install | `install.sh --from-source` → molipanda + Moli + solver, all in one run |
+
+The old `moli.sh` installer is **dead** (HTTP 000); the installer now uses
+`github.com/lexmount/moli/releases`. The solver is published as
+`cfsolve-<platform>-<arch>.tar.gz` (default `Chalupandey07/molipanda-dist`,
+override with `MOLIPANDA_CFSOLVE_DIST`), so no Rust/CMake/nasm is needed.
+
+
+
 Simulated a new device on InstaBox with an empty `HOME=/data/testhome`:
 
 ```bash
