@@ -2,7 +2,7 @@
 
 **MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
-Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — an optional system Chrome is used **only** when a challenge needs its headed engine. Single compiled binary (~5.7 MB), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
+Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the optional system Chrome sidecar is disabled by default. Single compiled binary (~5.7 MB), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
 
 ---
 
@@ -16,14 +16,13 @@ Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — an o
 6. [AI & Decision Engines (Drex, Jev, WebJev, LLMs & Zero-AI)](#ai--decision-engines-drex-jev-webjev-llms--zero-ai)
 7. [Token-Efficiency & Speed Engineering](#token-efficiency--speed-engineering)
 8. [Built-in DevTools (Console, Network, XHR/Fetch Bodies, Performance)](#built-in-devtools-console-network-xhrfetch-bodies-performance)
-9. [Automatic Cloudflare / Turnstile Solver](#automatic-cloudflare--turnstile-solver)
-10. [Human-in-the-Loop (HITL) Challenge Handoff](#human-in-the-loop-hitl-challenge-handoff)
-11. [Complete CLI Reference](#complete-cli-reference)
-12. [Interactive Slash Commands](#interactive-slash-commands)
-13. [Native MCP Server (All 38 Tools)](#native-mcp-server-all-38-tools)
-14. [MoliScript Deterministic Replay (`.ms.json`)](#moliscript-deterministic-replay-msjson)
-15. [Environment Variables](#environment-variables)
-16. [Measured Benchmarks & Stress Test Results](#measured-benchmarks--stress-test-results)
+9. [Verification and agent handoff](#verification-and-agent-handoff)
+10. [Complete CLI Reference](#complete-cli-reference)
+11. [Interactive Slash Commands](#interactive-slash-commands)
+12. [Native MCP Server (All 38 Tools)](#native-mcp-server-all-38-tools)
+13. [MoliScript Deterministic Replay (`.ms.json`)](#moliscript-deterministic-replay-msjson)
+14. [Environment Variables](#environment-variables)
+15. [Measured Benchmarks & Stress Test Results](#measured-benchmarks--stress-test-results)
 
 ---
 
@@ -34,7 +33,7 @@ Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — an o
 - **System-1 Decision Models + System-2 Hybrid Escalation**: Native support for **Nace.AI Drex** (`POST /v1/systemone`, `drex-latest` / `drex-max-v2` / `drex-max-v1.2` / `drex-max-finance`), **TypeSafe Jev** (`jev-1.14`), **Lexmount WebJev** (`WebJev-35B-A3B`), **OpenRouter Decisions** (`openrouter-drex` / `openrouter-jev`), and classic **System-2 LLMs** (Gemini, OpenAI, OpenRouter, Anthropic, Ollama/llama.cpp). When a fast System-1 model drops below `--confidence-threshold`, MoliPanda automatically escalates to a configured System-2 LLM or pauses for human takeover.
 - **38 Native MCP Tools (stdio & Multi-Session HTTP)**: Works out-of-the-box with Claude Desktop, Claude Code, Cursor, OpenClaw, and custom orchestrators, including per-session tab isolation and `--tools` allowlisting.
 - **Built-in DevTools Without Token Bloat**: Bounded ring buffers for Console logs & uncaught JS exceptions (cap 200), Network requests (cap 300) with smart `filter: "api"` and `filter: "error"` filters, on-demand XHR/Fetch/GraphQL response body extraction via an invisible `Symbol.for('__mp_net')` observer (zero `window` key leaks), and Navigation/DOM/Heap performance metrics.
-- **Human-in-the-Loop (HITL) Challenge Handoff**: Automatically detects verification/CAPTCHA screens (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry), pauses the autonomous loop, highlights the live Headed UI with a verification banner, auto-resumes the moment you complete verification (or click **Resume**), and persists session cookies.
+- **Human verification handoff**: Pause the agent, show the active check in the live view and refresh the page context before resuming.
 - **Battle-Tested Reliability**:
   - Cached per-tab `CdpSession` (`0.3 ms` tab switching + preserved per-tab DevTools logs across simultaneous tabs).
   - Native `isTrusted: true` CDP mouse clicks + deep Shadow DOM & same-origin `<iframe>` piercing.
@@ -57,7 +56,7 @@ Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — an o
 | `src/solver.rs` | Native Cloudflare / CAPTCHA solver: detects Turnstile and Managed Challenges, pierces closed shadow roots, clicks the widget, reads tokens and `cf_clearance`, and falls back to a headed-Chromium sidecar only when Moli's engine cannot complete the non-interactive proof. |
 | `src/sidecar.rs` | Optional headed Chrome/Chromium sidecar (spawned only on a detected challenge): obtains a Turnstile token for injection, or reads the real page after a Managed Challenge that Moli cannot complete. No new dependency; binary unchanged. |
 | `src/agent.rs` | Autonomous System-1 decision loop with DOM delta diffing, System-2 LLM escalation, HITL `wait_for_human_if_challenged` & `wait_for_challenge_clear`, interactive REPL, and 30+ slash commands. |
-| `src/headed_ui.rs` | Embedded Axum HTTP + WebSocket live-view server (`--headed`): real-time viewport streaming, manual mouse/scroll/keyboard forwarding, inline AI prompt box, live agent event log, DevTools Console & Network drawers, Cookies & AI Tree inspectors, Stop takeover, and HITL Challenge Banner with **Resume** & **Save Cookies**. |
+| `src/headed_ui.rs` | Embedded Axum HTTP + WebSocket live-view server (`--headed`): real-time viewport streaming, manual mouse/scroll/keyboard forwarding, inline AI prompt box, live agent event log, DevTools Console & Network drawers, Cookies & AI Tree inspectors, Stop takeover, and HITL Challenge Banner with **Recheck page** & **Save Cookies**. |
 | `src/mcp.rs` | Native Model Context Protocol (`2024-11-05`) server over `stdio` and multi-session HTTP (`POST`/`DELETE /mcp`), exposing all **37 tools** with `--tools` allowlist and mid-RPC `SIGINT`/`SIGTERM` cleanup. |
 | `src/script.rs` | `MoliScript` (`.ms.json`) action recorder and zero-token deterministic replayer. |
 
@@ -138,7 +137,7 @@ Inside the Headed Web UI (`http://127.0.0.1:9228`):
 - **Live Viewport**: Click, scroll, type, or press keys directly on the rendered page at any time.
 - **Inline AI Prompt Box**: Type plain-English tasks (routed to Drex/Jev/WebJev/LLM) or slash commands (`/goto`, `/click @1`, `/fill @3 text`, `/console`, `/network`, `/perf`, `/challenge`) and watch step-by-step live logs.
 - **DevTools & Inspector Drawers**: Toggle **Console** (JS logs & uncaught errors), **Network** (requests, statuses, XHR/Fetch), **Cookies**, and **AI Tree** (`[@id]` elements) without leaving the UI.
-- **Control Buttons**: **Headed: ON/OFF** (pause/resume screencast live), **Stop** (instant abort + manual control), **Save Script** (export recorded actions to `.ms.json`), and the amber **Challenge Banner** (**I've Solved It — Resume** + **Save Cookies**).
+- **Control Buttons**: **Headed: ON/OFF** (pause/resume screencast live), **Stop** (instant abort + manual control), **Save Script** (export recorded actions to `.ms.json`), and the amber **Challenge Banner** (**Recheck page** + **Save Cookies**).
 
 ---
 
@@ -204,88 +203,45 @@ MoliPanda exposes Chrome DevTools-grade observability designed specifically for 
 
 ---
 
-## Automatic Cloudflare / Turnstile Solver
-
-> **Current status:** the pipeline runs end to end — page loads, the widget iframe
-> exists, the click fires, `cf_clearance` is stored — but **Cloudflare still rejects
-> the proof on real sitekeys**, so a real Turnstile / Managed challenge is **not
-> solved yet**. Every token observed so far came from a **test sitekey** that
-> Cloudflare does not validate. Read [`docs/STATUS.md`](docs/STATUS.md) for the
-> verified table before trusting any "solved" claim.
-
-MoliPanda answers challenges instead of only pausing for a human. The solver is
-**on by default**, **zero-cost on ordinary pages** (one cheap probe), **Rust-only**,
-and runs on a **patched Moli 1.1.32 engine**. No other browser engine is
-required. The legacy headed-Chromium sidecar is **off by default** and only runs
-when `MOLIPANDA_SIDECAR=1` is set explicitly.
-
-What the engine patch fixes (these were the real blockers behind the endless
-"Performing security verification" spinner):
-
-- **Trusted Types Worker sink.** Cloudflare's challenge calls
-  `new Worker(blobUrl)` under `require-trusted-types-for 'script'`. Moli rejected
-  the string with `This document requires 'TrustedScriptURL' assignment`.
-  The patched engine accepts it (`MOLI_DISABLE_TRUSTED_TYPES=1`, set by
-  MoliPanda automatically).
-- **Child-frame identity.** Moli's compile-time default is Windows; a Linux UA
-  produced a Linux UA with `navigator.platform = "Win32"` and
-  `userAgentData.platform = "Windows"` inside Cloudflare's iframe. The patched
-  engine derives platform / Client Hints from the configured UA, so the main
-  page and every cross-origin child frame agree.
-- **WebGL defaults.** Moli returned empty `UNMASKED_VENDOR_WEBGL` /
-  `UNMASKED_RENDERER_WEBGL` in child frames. The patched engine returns the real
-  Linux SwiftShader strings by default.
-- **Real canvas text.** Stock Moli draws `canvas.fillText` with an 8×8 bitmap
-  font and ignores the CSS family, so every family measured the same width.
-  The patched engine rasterizes real glyphs with `ab_glyph` and resolves the
-  family through **fontconfig** (the same library Chrome uses on Linux).
-  Measured: monospace 268.9 / serif 305.1 / sans-serif 297.3 / cursive 276.8
-  (all previously 322.115), canvas fingerprint 2,730 → 4,322 bytes.
-- **Chrome-like TLS/HTTP2 ordering.** Chrome's TLS 1.2/1.3 cipher order and
-  `X25519:P-256:P-384` curves are set on libcurl (disable with `MOLI_CHROME_TLS=0`).
-- **Realtime layout.** `--lazy` gives Cloudflare's shadow-DOM iframe a 0×0 box,
-  so Turnstile never emits a token. MoliPanda uses `--realtime` by default now
-  (`MOLIPANDA_REALTIME=0` opts out). This is what lets the 2captcha demo widget
-  emit its dummy `XXXX.DUMMY.TOKEN.XXXX` in ~1.4 s — a **test sitekey**, so it
-  proves the pipeline, not a production solve.
-
-The solver itself is `src/solver.rs`: it enumerates frames with
-`Page.getFrameTree`, pierces **closed shadow roots** with
-`DOM.describeNode(pierce:true)`, clicks the real checkbox node, then reads
-`cf-turnstile-response`, `window.turnstile.getResponse()`, a domain-matched
-`cf_clearance`, or the provider's own response field. Managed-challenge recovery
-re-navigates once when `cf_clearance` is set but Cloudflare does not redirect.
+## Automatic solver (recommended setup)
 
 ```bash
-# explicit solve: token / clearance / recovered page
-molipanda solve https://2captcha.com/demo/cloudflare-turnstile --json
-molipanda solve https://basescan.org --timeout 30
-
-# normal page opens auto-solve
-molipanda fetch https://basescan.org --dump markdown
-molipanda fetch https://bscscan.com --dump title
-
-# disable all solving (HITL still works)
-molipanda --no-auto-solve fetch https://basescan.org --dump title
+bash scripts/install-cfsolve.sh          # builds pure-Rust cfsolve once
+molipanda solve https://100milionseek.top/signup --json
 ```
 
-The engine source and exact patch are documented in
-[`docs/MOLI_ENGINE_PATCH.md`](docs/MOLI_ENGINE_PATCH.md). Rebuild it with `cargo build
---release -p moli` and install the produced `moli` next to `molipanda`.
+The solver runs in ~5–10 s, needs no browser engine, and MoliPanda finds it
+automatically in `~/.local/share/molipanda/cfsolve`. It returns a Turnstile token
+or installs `cf_clearance` and reloads the page.
 
-Optional legacy fallback (not used by default): set `MOLIPANDA_SIDECAR=1` to let
-a headed Chrome/Chromium obtain a Turnstile token or read a real page when Moli
-still cannot finish a specific challenge. The default install never needs
-Chromium.
-## Human-in-the-Loop (HITL) Challenge Handoff
+Backends, in order:
 
-When an autonomous run hits a verification or CAPTCHA screen (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry):
+1. **cfsolve** — pure Rust, default when installed.
+2. **Native Moli click/token** — always available.
+3. **Captcha service** — set `MOLIPANDA_CAPTCHA_KEY` for Turnstile, hCaptcha or
+   reCAPTCHA v2 (2captcha-compatible; costs money).
+4. **Human handoff** — the agent pauses and resumes after a stable clear page.
 
-1. **Auto-Detect & Pause**: Both System-1 and System-2 loops call `wait_for_human_if_challenged` at the start of every step. On detection, MoliPanda emits `challenge_pause`, prints the Headed UI URL, and pauses cleanly without wasting LLM tokens or failing.
-2. **Headed UI Banner**: An amber verification banner pops up above the live viewport and focuses the canvas so you can complete the verification directly.
-3. **Auto-Resume or Manual Resume**: MoliPanda polls every `1.2s` and automatically resumes the moment the page clears—or immediately when you click **I've Solved It — Resume**.
-4. **Session Persistence**: Use `--profile-dir ~/.molipanda/profile` (or set `MOLIPANDA_COOKIE_JAR=cookies.json` / click **Save Cookies**) so verified sessions persist across runs.
-5. **External MCP Orchestrators**: Call `detect_challenge` followed by `wait_for_challenge_clear(timeout_secs=120)` to integrate the exact same HITL pause-and-resume flow into Claude Code, Cursor, or custom agents.
+## Verification and agent handoff
+
+Start `molipanda --headed agent` with a configured model, or connect an MCP
+client to `molipanda --headed mcp`. Open the live-view URL printed at startup.
+
+1. When a verification screen appears, the built-in agent pauses before its next
+   decision. Complete the check in the original tab. **Recheck page** only asks
+   for another observation.
+2. The agent waits for two stable, ready observations on the original origin,
+   then reads the updated page. Timeout, a tab switch or a cross-origin redirect
+   requires manual takeover.
+3. For external MCP agents, inspect `detect_challenge.requires_human`, then use
+   `wait_for_challenge_clear` and check `status`. Confirm the actual task outcome
+   before continuing or retrying a submission.
+
+Agent, serve and MCP navigation do not run an automatic solver. The experimental
+`solve` diagnostics and `fetch` behavior are separate. A dummy token, cookie, or
+visible page title does not prove server acceptance. See the
+[handoff contract and provider references](docs/CLOUDFLARE_SOLVER.md) and
+[observed results](docs/STATUS.md).
 
 ---
 
@@ -320,8 +276,8 @@ When an autonomous run hits a verification or CAPTCHA screen (Cloudflare Turnsti
 - `molipanda run <SCRIPT.ms.json>` — Replay a recorded `MoliScript` deterministically with zero LLM tokens.
 - `molipanda mcp [--port <PORT>] [--host 127.0.0.1] [--tools goto,tree,click]` — Start native MCP server (`stdio` by default, or multi-session HTTP when `--port` is set).
 - `molipanda serve [--port 9222]` — Launch Moli CDP server + optional `--headed` UI and keep running.
-- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]` — One-shot fast CLI page fetcher (auto-solves challenges on page open).
-- `molipanda solve <URL> [--timeout <SECS>] [--json]` — Detect and solve a Cloudflare Turnstile / Managed Challenge explicitly; prints token, clearance, and the recovered page.
+- `molipanda fetch <URL> [--dump markdown|tree|cookies|html|title] [--screenshot <PATH>] [--load-cookies <PATH>] [--save-cookies <PATH>]` — One-shot fast CLI page fetcher (can attempt challenge handling on page open).
+- `molipanda solve <URL> [--timeout <SECS>] [--json]` — Experimental challenge diagnostics.
 - `molipanda doctor` — Verify `moli` binary, stealth script, and system readiness.
 
 ---
@@ -392,13 +348,13 @@ Add `"--headed"` to `args` if you want a live interactive browser window (`http:
 | 29 | `clear_devtools` | *(none)* | Clear DevTools console and network ring buffers |
 | 30 | `performance_metrics` | *(none)* | Get DCL, Load, FP, FCP, DOM node count, resource count, and JS heap MB |
 | 31 | `detect_challenge` | *(none)* | Detect CAPTCHA / verification vendor and Turnstile token state |
-| 32 | `wait_for_challenge_clear` | `timeout_secs` (def `120`) | HITL handoff: pause until verification clears or user clicks Resume in Headed UI |
+| 32 | `wait_for_challenge_clear` | `timeout_secs` (def `120`) | Wait for a stable page after human verification; inspect `status` |
 | 33 | `run_script` | `path`, `steps` | Replay a deterministic `MoliScript` JSON file or inline step array |
 | 34 | `agent_task` | `task` (req), `max_steps` | Run an autonomous plain-English task using configured Drex/Jev/WebJev/LLM |
 | 35 | `decide` | `questions` (req), `state`, `with_screenshot` | Query configured System-1 decision model directly with typed questions |
 | 36 | `headed_info` | *(none)* | Get Headed Web UI URL and active AI engine label |
 | 37 | `session_list` | *(none)* | List active HTTP MCP sessions and their bound tab IDs |
-| 38 | `solve_challenge` | `timeout_secs` (def `45`) | Auto-solve Cloudflare Turnstile / Managed Challenge in the live tab; returns `solved`, `result`, `captcha`, `token`, `clearance`, `clicks` |
+| 38 | `solve_challenge` | `timeout_secs` (def `45`) | Experimental browser observations; not proof of a successful submission |
 
 ---
 
@@ -434,14 +390,16 @@ Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `
 | `OPENROUTER_API_KEY` | API key for OpenRouter (LLM or `openrouter-drex`/`openrouter-jev`) |
 | `ANTHROPIC_API_KEY` | API key for Anthropic Claude |
 | `MOLIPANDA_HITL_TIMEOUT_SECS` | Max seconds to wait during HITL challenge handoff (default: `180`) |
-| `MOLIPANDA_AUTO_SOLVE` | `0` disables automatic challenge solving (default: on) |
 | `MOLIPANDA_SOLVER_TIMEOUT_SECS` | Solver budget in seconds (default: `45`) |
 | `MOLIPANDA_SOLVER_CLICKS` | Max native widget clicks (default: `8`) |
+| `MOLIPANDA_CFSOLVE` | `0` disables the pure-Rust solver (default: on when installed) |
+| `MOLIPANDA_CFSOLVE_BIN` / `_PROFILE` / `_PROXY` | Override solver path, profile or egress |
+| `MOLIPANDA_CAPTCHA_KEY` / `_URL` | 2captcha-compatible service tier (default off) |
+| `MOLIPANDA_AGENT_AUTO_SOLVE` | `0` makes the agent ask the human first |
 | `MOLIPANDA_SIDECAR` | `0` disables the headed-Chromium fallback |
 | `MOLIPANDA_CHROME_BIN` | Explicit Chrome/Chromium path for the sidecar |
 | `MOLIPANDA_SIDECAR_PROFILE` | Persistent sidecar cookie profile (default: `~/.molipanda/sidecar-profile`) |
 | `MOLIPANDA_SIDECAR_CLEAN` | `1` clears the sidecar profile on the next launch |
-| `MOLIPANDA_COOKIE_JAR` | Optional path to auto-save cookies immediately after human clears a verification screen |
 
 ---
 
@@ -458,4 +416,4 @@ All measurements verified live on a 4-vCPU / 8 GB RAM Linux machine running Moli
 | **DOM Delta Diffing Token Savings** | **84.4% reduction** (`4,236 chars → 662 chars` on step 2) |
 | **Blocking `alert()` Dialog Handling** | **1 ms** auto-dismiss (vs. `30,002 ms` freeze without handler) |
 | **Long Text Typing (`5,000` chars)** | **0 ms** single-roundtrip fallback (vs. 10,000 CDP key events) |
-| **Automated Verification Suites** | **2,967+ assertions** across DevTools, Shadow DOM, iframes, 18+ live SPAs/explorers (X.com, GitHub, crates.io, Wikipedia, DeFi SPAs, Etherscan, Polygonscan, Solscan, Blockscout, Sannysoft), 1,536 fuzz inputs, 6-way concurrent MCP, and 5/5 HITL handoff tests — **0 failures, 0 orphan processes** |
+| **Verification checks** | See [test results and scope](docs/STATUS.md). |

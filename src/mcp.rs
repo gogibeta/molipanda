@@ -114,13 +114,13 @@ impl McpServer {
             ),
             tool_def(
                 "detect_challenge",
-                "Detect CAPTCHA or bot-challenge vendor (Cloudflare Turnstile, reCAPTCHA, hCaptcha, Google Sorry, DataDome, PerimeterX, Akamai) and Turnstile token state",
+                "Inspect page_ready, requires_human and provider hints. A provider hint alone is not a verification screen.",
                 json!({}),
                 &[],
             ),
             tool_def(
                 "wait_for_challenge_clear",
-                "Human-in-the-loop (HITL) handoff: pause until a verification/CAPTCHA screen clears (auto-detects or wakes when user clicks Resume in Headed UI)",
+                "Wait for human verification in the same tab. A recheck cannot force success. Inspect status and then verify the task outcome on the page; cleared is not server acceptance.",
                 json!({ "timeout_secs": { "type": "integer", "description": "Max seconds to wait for human verification (default 120)" } }),
                 &[],
             ),
@@ -133,7 +133,7 @@ impl McpServer {
             tool_def("session_list", "List active HTTP MCP sessions", json!({}), &[]),
             tool_def(
                 "solve_challenge",
-                "Automatically solve a Cloudflare Turnstile / Managed Challenge in the live browser (clicks the widget, reads the token or cf_clearance). Returns solved, result, captcha, token, clearance, clicks.",
+                "Experimental browser diagnostic. blocked, test_token and none are not successful verification; token and clearance are not proof of server acceptance. Use wait_for_challenge_clear for human handoff.",
                 json!({ "timeout_secs": { "type": "integer", "description": "Max seconds to keep trying (default 45)" } }),
                 &[],
             ),

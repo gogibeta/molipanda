@@ -1,97 +1,70 @@
-# cfsolve patches (third-party, MIT)
+# cfsolve — the pure-Rust solver that now works
 
-`cfsolve` is not vendored in this repo; it is built from the `turnstile-kit` zip on
-the build host. These are the edits applied there so a rebuild is reproducible.
+Updated: 2026-12-14 · Measured on InstaBox `m_agrhieopiohup4pzykjvsnaray`
 
-## 1. Restore files the zip's `include` list dropped
+## What changed
 
-`cargo build` fails before compiling anything:
+The copy first tried here came from the `turnstile-kit` zip and was **stale**. Its
+errors (`matches no known collector`, `no stored answer`) were symptoms of a profile
+and reference build older than the live challenge. **Upstream `chris124567/cfsolve`
+(commit `5f60522`, 2026-12-10) solves the same pages with the same profile.**
 
-```
-error: couldn't read `vendor/btls-sys/build/main.rs`
-error[E0583]: file not found for module `identity` (vendor/wreq/src/tls/trust/identity.rs)
-```
-
-Both crates ship a `Cargo.toml` `include` list that omits the missing paths, so the
-zip is incomplete. Restore them from crates.io **without overwriting the patches**:
+Install it with [`scripts/install-cfsolve.sh`](../scripts/install-cfsolve.sh). MoliPanda
+finds the binary automatically; no env vars are required.
 
 ```bash
-cd turnstile-kit/rust/cfsolve
-curl -sSL -o /tmp/btls.crate https://static.crates.io/crates/btls-sys/btls-sys-0.5.6.crate
-tar -xzf /tmp/btls.crate -C /tmp/btlsx
-cp -r /tmp/btlsx/btls-sys-0.5.6/build vendor/btls-sys/build
-
-curl -sSL -o /tmp/wreq.crate https://static.crates.io/crates/wreq/wreq-0.16.1.crate
-tar -xzf /tmp/wreq.crate -C /tmp/x_wreq
-cp -rn /tmp/x_wreq/wreq-0.16.1/. vendor/wreq/
+bash scripts/install-cfsolve.sh
+molipanda solve https://100milionseek.top/signup --timeout 60 --json
 ```
 
-`nasm` is required for BoringSSL on x86_64.
+## Measured results (upstream binary, shipped `safari-26-ios` profile)
 
-## 2. Fall back to the nearest reference probe
-
-`src/stage2/replay.rs`, in `Replay::answer`:
-
-```rust
-// before
-let partner = self.vocabulary.partner(position).with_context(missing)?;
-```
-
-```rust
-// after: a newer challenge build can leave every probe below the pairing
-// threshold even though a nearest reference exists and the profile stored an
-// answer for it. Use that instead of aborting the whole solve.
-let partner = match self.vocabulary.partner(position) {
-    Some(partner) => partner,
-    None => {
-        let candidate = self
-            .vocabulary
-            .candidate(position)
-            .map(|candidate| candidate.reference)
-            .with_context(missing)?;
-        self.answers.probes.get(&candidate).map(|_| candidate).with_context(missing)?
-    }
-};
-```
-
-Pairing threshold itself is `MIN_PAIR_SIMILARITY = 0.35` in
-`src/stage2/vocabulary.rs`; unrelated probes score at most 0.20, so lower it only
-with evidence.
-
-## Still open
-
-One probe kind has no recognizer at all (`reference: null`, 159-char token,
-46 features, `writes.fields` containing `__proto__` plus five randomized names).
-Until a recognizer exists for it, roughly 4 of 6 sessions abort at that probe even
-with patch 2.
-## 3. Treat an unpaired probe as a replayed device fact
-
-`src/stage2/analysis/analyze.rs`:
-
-```rust
-// before
-let reference = vocabulary.partner(position);
-```
-
-```rust
-// after: a newer build can leave every probe unpaired even though a nearest
-// reference exists, so an unrecognized probe becomes a replayed device fact
-// instead of aborting the solve at the first unknown probe.
-let reference = vocabulary
-    .partner(position)
-    .or_else(|| vocabulary.candidate(position).map(|candidate| candidate.reference));
-```
-
-### Effect (measured, 5 runs on the real sitekey)
-
-| | before patch 3 | after patch 3 |
+| Target | Attempts | Output |
 |---|---|---|
-| `answering probe N (unknown)` / `matches no known collector` | 4 of 6 runs | **0 of 5 runs** |
-| `answering probe N (stack)` / `no stored answer` | 1 of 6 runs | **5 of 5 runs** |
+| `100milionseek.top/signup`, sitekey `0x4AAAAAAF90sonhEtKz99j2` | 3 | 3 × Turnstile token (`1.…`, 794 chars) |
+| `basescan.org` (Managed Challenge) | 2 | 2 × `cf_clearance` |
+| Via MoliPanda on the signup page | 2 | `solved: true`, `result: token`, **6 s** |
+| Managed pages via MoliPanda | 2 | clearance obtained, page still walled (TLS binding) |
 
-The code gap is gone. What remains is a **data gap**: the bundled profile stores
-answers for only **23 of ~39** probes (`answers.json` covers 2..38, and 25, 28 and 30
-are absent). Every remaining failure names one of those missing probes.
+End-to-end: the token was injected into the live form and submitted; the site
+issued an API key (`hms-ps9D…`). That is a completed production signup.
 
-So the final blocker is exactly one thing: **record a complete profile against the
-current build.** No further code change is known to be required.
+A token is issued **by Cloudflare**, not fabricated locally. It does not by itself
+show that a site accepted a form; validate the site's response separately.
+
+## Why the old copy failed
+
+- `5f60522` contains several `fix for new build` commits absent from the zip.
+- The zip also omitted two vendored files the `Cargo.toml` include lists drop:
+  `vendor/btls-sys/build/main.rs` and `vendor/wreq/src/tls/trust/identity.rs`.
+  The install script restores them from crates.io.
+
+The stale script's own diagnostics described *what* failed, not *why*. Treating
+`no stored answer` as proof of a data gap was wrong: the code was old too.
+
+## Solver order inside MoliPanda
+
+1. **cfsolve** — when installed, runs first on a detected challenge (~5–10 s).
+2. **native Moli click/token** — always available, no external tool.
+3. **captcha service** — only with `MOLIPANDA_CAPTCHA_KEY` (Turnstile, hCaptcha,
+   reCAPTCHA v2). Last resort for grids/images.
+4. **human handoff** — agent pauses, waits for a stable clear page.
+
+## Configuration
+
+| Variable | Meaning |
+|---|---|
+| `MOLIPANDA_CFSOLVE` | `0` disables the backend (default on) |
+| `MOLIPANDA_CFSOLVE_BIN` | Path to `challenge` (default: `~/.local/share/molipanda/cfsolve/challenge`, then `PATH`) |
+| `MOLIPANDA_CFSOLVE_PROFILE` | Profile JSON (default: `profiles/safari-26-ios.json` beside the binary) |
+| `MOLIPANDA_CFSOLVE_PROXY` | Same egress proxy as the browser |
+| `MOLIPANDA_CAPTCHA_KEY` | 2captcha-compatible API key |
+| `MOLIPANDA_CAPTCHA_URL` | API base (default `https://2captcha.com`) |
+
+## Profiles age
+
+A profile records the answers a real browser sent to a particular challenge build.
+When Cloudflare ships a new build the answers can drift; errors then name probes.
+Recording a fresh one needs a real browser behind `capture-proxy` (`--out DIR`),
+then `cargo run --example build_profile -- DIR/capture.json`. This is a one-time,
+offline step; the runtime never launches another browser.

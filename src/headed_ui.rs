@@ -83,7 +83,7 @@ const HEADED_UI_HTML: &str = r##"<!DOCTYPE html>
   <div class="challenge-banner" id="challengeBanner">
     <span id="challengeText">Verification required — complete it in the browser below. MoliPanda will auto-resume once cleared.</span>
     <div class="actions">
-      <button class="resume" onclick="resumeAgent()">I've Solved It — Resume</button>
+      <button class="resume" onclick="resumeAgent()">Recheck page</button>
       <button onclick="saveCookiesQuick()">Save Cookies</button>
     </div>
   </div>
@@ -174,20 +174,22 @@ function connect() {
       document.getElementById('drawerBody').textContent = JSON.stringify(msg.requests || [], null, 2);
     } else if (msg.type === 'status') {
       statusEl.textContent = msg.text;
+    } else if (msg.type === 'verification') {
+      const banner = document.getElementById('challengeBanner');
+      banner.classList.toggle('visible', !!msg.detail);
+      if (msg.detail) {
+        document.getElementById('challengeText').textContent = msg.detail;
+        statusEl.textContent = 'Waiting for human verification';
+        screenEl.focus();
+      } else if (statusEl.textContent === 'Waiting for human verification') {
+        statusEl.textContent = 'Verification wait ended — check the current page';
+      }
     } else if (msg.type === 'agent_event') {
       const conf = (msg.confidence != null) ? ` (${(msg.confidence * 100).toFixed(1)}%)` : '';
       appendLog(msg.kind, `#${msg.step} ${msg.action}${conf}`, msg.detail);
-      const banner = document.getElementById('challengeBanner');
-      if (msg.kind === 'challenge_pause') {
-        document.getElementById('challengeText').textContent = msg.detail || 'Verification required — complete it below to auto-resume.';
-        banner.classList.add('visible');
-        statusEl.textContent = 'Paused for human verification (auto-resumes on clear)';
-        screenEl.focus();
-      } else if (msg.kind === 'challenge_resumed') {
-        banner.classList.remove('visible');
-        statusEl.textContent = 'Verification cleared — agent resuming...';
+      if (msg.kind === 'challenge_resumed') {
+        statusEl.textContent = 'Verification screen gone — refreshing page';
       } else if (msg.kind === 'done' || msg.kind === 'handoff' || msg.kind === 'error' || msg.kind === 'stopped') {
-        banner.classList.remove('visible');
         setRunning(false);
         statusEl.textContent = msg.kind === 'handoff' ? 'Paused for manual takeover' : 'Agent finished';
       }
@@ -215,8 +217,7 @@ function stopAgent() {
 }
 function resumeAgent() {
   send({type: 'resume_agent'});
-  document.getElementById('challengeBanner').classList.remove('visible');
-  statusEl.textContent = 'Resuming agent after manual verification...';
+  statusEl.textContent = 'Waiting for human verification';
 }
 function saveCookiesQuick() {
   send({type: 'save_cookies_quick', path: 'molipanda_cookies.json'});
@@ -349,6 +350,20 @@ async fn handle_live_socket(socket: WebSocket, session: Arc<AgentSession>) {
         }
     });
 
+    // CLI and MCP waits do not have the inline prompt's event channel.
+    // Subscribe to the current state so opening the UI mid-wait works as well.
+    let mut handoff = session.handoff.subscribe();
+    let notify_ui = out_tx.clone();
+    let banner = tokio::spawn(async move {
+        loop {
+            let detail = handoff.borrow_and_update().clone();
+            let msg = json!({ "type": "verification", "detail": detail });
+            if notify_ui.send(msg.to_string()).is_err() || handoff.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+
     let streaming = Arc::new(AtomicBool::new(true));
     let streaming_bg = streaming.clone();
     let browser_bg = browser.clone();
@@ -461,10 +476,6 @@ async fn handle_live_socket(socket: WebSocket, session: Arc<AgentSession>) {
                     }
                     "resume_agent" => {
                         session.hitl_resume.notify_waiters();
-                        let _ = out_tx.send(
-                            json!({ "type": "status", "text": "Resuming agent after human verification..." })
-                                .to_string(),
-                        );
                     }
                     "save_cookies_quick" => {
                         let path = val
@@ -635,6 +646,7 @@ async fn handle_live_socket(socket: WebSocket, session: Arc<AgentSession>) {
     if let Some(prev) = active_task.lock().await.take() {
         prev.abort();
     }
+    banner.abort();
     poller.abort();
     writer.abort();
 }

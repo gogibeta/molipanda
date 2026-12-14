@@ -591,11 +591,11 @@ async fn navigate_raw(browser: &BrowserController, url: &str) {
 
 // Apply the same conservative reporting rules to every exit, including fallbacks.
 // This only downgrades a claim of success; it never schedules another attempt.
-fn finalize_report(mut report: SolveResult, wall: bool) -> SolveResult {
+fn finalize_report(mut report: SolveResult, live: &Probe) -> SolveResult {
     if !report.solved {
         return report;
     }
-    if wall {
+    if is_interstitial_wall(live) {
         report.solved = false;
         report.result = "blocked".into();
         report.challenge = true;
@@ -611,32 +611,76 @@ fn finalize_report(mut report: SolveResult, wall: bool) -> SolveResult {
 }
 
 pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> SolveResult {
-    let mut report = collect_result(browser, opts).await;
-    // Re-read the live page instead of trusting a flag sampled earlier: a cookie
-    // is not access, and a widget that merely stays on the page (nowsecure.nl)
-    // must not be mistaken for an unsolved wall.
+    // Read the live page once: a cookie is not access, and a widget that merely
+    // stays on the page (nowsecure.nl) must not be mistaken for an unsolved wall.
     let live = probe(browser).await;
     let wall = is_interstitial_wall(&live);
+    let mut report = SolveResult {
+        solved: false,
+        result: "none".into(),
+        captcha: live.kind.clone(),
+        token: None,
+        clearance: None,
+        challenge: live.challenge,
+        kind: live.kind.clone(),
+        clicks: 0,
+        duration_ms: 0,
+        url: live.url.clone(),
+        title: live.title.clone(),
+        error: None,
+    };
 
-    // Last chance: an out-of-process pure-Rust solver. It never runs on ordinary
-    // pages, never replaces the native attempt, and only rescues one that failed.
-    if !report.solved && crate::cfsolve::enabled() {
-        let target = if live.url.is_empty() { report.url.clone() } else { live.url.clone() };
-        if !target.is_empty() {
-            let sitekey = live.sitekey.clone();
-            report = crate::cfsolve::attempt(
-                browser,
-                &target,
-                sitekey.as_deref(),
-                opts.timeout,
-                report,
-            )
-            .await;
+    // Out-of-process pure-Rust solver first: no browser work, usually a few
+    // seconds, and the only backend that currently completes real sitekeys.
+    if crate::cfsolve::available() && (live.detected || wall) && !live.url.is_empty() {
+        report = crate::cfsolve::attempt(
+            browser,
+            &live.url,
+            live.sitekey.as_deref(),
+            opts.timeout,
+            report,
+        )
+        .await;
+    }
+
+    // Native click/token path keeps working without any external tool.
+    if !report.solved {
+        let fallback = report.error.take();
+        report = collect_result(browser, opts).await;
+        if report.error.is_none() {
+            report.error = fallback;
         }
     }
 
-    let wall = wall && !report.solved;
-    finalize_report(report, wall)
+    // Paid service tier: the only backend that can answer image/grid challenges,
+    // so it runs last and only when a key is configured.
+    if !report.solved && crate::captcha_api::enabled() {
+        let kind = live.kind.as_str();
+        if let (Some(sitekey), true) = (
+            live.sitekey.clone(),
+            matches!(kind, "turnstile" | "interstitial" | "hcaptcha" | "recaptcha"),
+        ) {
+            let target = if live.url.is_empty() { report.url.clone() } else { live.url.clone() };
+            match crate::captcha_api::solve(&target, &sitekey, kind, opts.timeout).await {
+                Ok(token) => {
+                    if let Ok(session) = browser.active_session().await {
+                        let _ = crate::sidecar::inject_token(&session, &token, kind).await;
+                    }
+                    report.solved = true;
+                    report.result = "token".into();
+                    report.token = Some(token);
+                    report.challenge = false;
+                    report.error = Some("solved by captcha service".into());
+                }
+                Err(error) => {
+                    let base = report.error.take().unwrap_or_else(|| "native solve failed".into());
+                    report.error = Some(format!("{base}; captcha-api: {error}"));
+                }
+            }
+        }
+    }
+
+    finalize_report(report, &live)
 }
 
 /// True only when the document is still Cloudflare's challenge *shell*.
@@ -644,9 +688,6 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
 /// Deliberately narrow: a page that keeps an embedded Turnstile widget after
 /// passing looks identical to a wall if you only ask "is a widget present?".
 fn is_interstitial_wall(p: &Probe) -> bool {
-    if p.title.is_empty() {
-        return false;
-    }
     let title = p.title.to_ascii_lowercase();
     if title.contains("just a moment")
         || title.contains("attention required")
@@ -969,7 +1010,11 @@ mod reporting_tests {
         report.challenge = true;
         report.title = "Just a moment...".into();
         report.clearance = Some("fixture".into());
-        let json = serde_json::to_value(finalize_report(report, true)).unwrap();
+        let live = Probe {
+            title: report.title.clone(),
+            ..Probe::default()
+        };
+        let json = serde_json::to_value(finalize_report(report, &live)).unwrap();
         assert_eq!(json["solved"], false);
         assert_eq!(json["result"], "blocked");
         assert_eq!(json["challenge"], true);
@@ -977,22 +1022,46 @@ mod reporting_tests {
     }
 
     #[test]
+    fn token_claim_cannot_override_a_titleless_verification_screen() {
+        let mut report = observation("token");
+        report.token = Some("fixture".into());
+        let live = Probe {
+            body: "Performing security verification".into(),
+            ..Probe::default()
+        };
+        let result = finalize_report(report, &live);
+        assert!(!result.solved);
+        assert_eq!(result.result, "blocked");
+    }
+
+    #[test]
     fn dummy_response_is_only_a_test_result() {
         let mut report = observation("token");
         report.token = Some("XXXX.DUMMY.TOKEN.XXXX".into());
-        let report = finalize_report(report, false);
+        let report = finalize_report(report, &Probe::default());
         assert!(!report.solved);
         assert_eq!(report.result, "test_token");
     }
 
     #[test]
     fn ordinary_page_and_timeout_are_distinct_non_successes() {
-        let ordinary = finalize_report(observation("none"), false);
+        let ordinary = finalize_report(observation("none"), &Probe::default());
         assert!(!ordinary.solved && ordinary.error.is_none());
         let mut timeout = observation("none");
         timeout.solved = false;
         timeout.challenge = true;
         timeout.error = Some("timeout".into());
-        assert_eq!(finalize_report(timeout, true).error.as_deref(), Some("timeout"));
+        assert_eq!(
+            finalize_report(
+                timeout,
+                &Probe {
+                    title: "Just a moment".into(),
+                    ..Probe::default()
+                }
+            )
+            .error
+            .as_deref(),
+            Some("timeout")
+        );
     }
 }

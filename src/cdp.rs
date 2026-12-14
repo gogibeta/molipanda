@@ -603,6 +603,28 @@ impl BrowserController {
         Ok(())
     }
 
+    /// Reload without invoking the solver. Used by solver backends that are
+    /// themselves called from the navigation solve path.
+    /// Present the same User-Agent the solver's `cf_clearance` was issued to.
+    /// Cloudflare binds clearance cookies to the browser identity.
+    pub async fn set_user_agent_override(&self, ua: &str, platform: &str) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session
+            .send(
+                "Network.setUserAgentOverride",
+                json!({"userAgent": ua, "platform": platform, "acceptLanguage": "en-US,en;q=0.9"}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn reload_plain(&self) -> Result<()> {
+        let session = self.active_session().await?;
+        let _ = session.send("Page.reload", json!({})).await?;
+        let _ = self.wait_document_ready(8000).await;
+        Ok(())
+    }
+
     pub async fn reload(&self) -> Result<()> {
         let session = self.active_session().await?;
         let _ = session.send("Page.reload", json!({})).await?;
@@ -1078,45 +1100,79 @@ impl BrowserController {
             const title = (document.title || '').trim();
             const url = location.href || '';
             const body = (document.body ? (document.body.innerText || document.body.textContent || '') : '').slice(0, 4000);
-            const html = (document.documentElement ? document.documentElement.innerHTML : '').slice(0, 12000).toLowerCase();
             const lowTitle = title.toLowerCase();
             const lowBody = body.toLowerCase();
-
+            const wall = /just a moment|attention required|checking your browser|security check/.test(lowTitle)
+                || /verify you are human|checking your browser|performing security verification|enable javascript and cookies to continue/.test(lowBody);
+            // Script tags, hidden inputs and background badges can outlive a challenge.
+            // They are useful diagnostics but should not pause an ordinary page.
+            const visible = (selector) => Array.from(document.querySelectorAll(selector)).some(el => {
+                const rect = el.getBoundingClientRect();
+                const style = window.getComputedStyle ? window.getComputedStyle(el) : el.style;
+                return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden'
+                    && style.display !== 'none' && style.opacity !== '0' && !(el.closest && el.closest('[hidden]'));
+            });
             const tsInput = document.querySelector('input[name="cf-turnstile-response"], textarea[name="cf-turnstile-response"]');
             const tsToken = tsInput ? String(tsInput.value || '') : '';
-            const hasTsWidget = Boolean(
-                tsInput ||
-                document.querySelector('.cf-turnstile, [data-sitekey][data-callback], iframe[src*="challenges.cloudflare.com"]') ||
-                html.includes('challenges.cloudflare.com/turnstile')
+            const ts = '.cf-turnstile, iframe[src*="challenges.cloudflare.com"]';
+            const recaptcha = '.g-recaptcha:not([data-size="invisible"]), iframe[src*="/recaptcha/"]:not([src*="size=invisible"])';
+            const hcaptcha = '.h-captcha:not([data-size="invisible"]), iframe[src*="hcaptcha.com"]';
+            const hasTsWidget = Boolean(tsInput || document.querySelector(ts));
+            // A completed widget keeps rendering. A long response token means the
+            // challenge is answered, so it is not a reason to pause the agent.
+            const solvedInput = Array.from(document.querySelectorAll(
+                'input[name="h-captcha-response"], textarea[name="h-captcha-response"], ' +
+                'textarea[name="g-recaptcha-response"], input[name="g-recaptcha-response"]'
+            )).map(el => String(el.value || '')).find(v => v.length >= 40 && !v.includes('DUMMY'));
+            const answered = !wall && (
+                (tsToken.length >= 40 && !tsToken.includes('DUMMY')) || !!solvedInput
             );
+            const ready = document.readyState === 'complete' && !!document.body
+                && (body.trim().length > 0 || !!document.querySelector('main, input:not([type=hidden]), button, a[href], canvas, img'));
 
             let vendor = null;
             let challenge_type = null;
-            if (hasTsWidget || lowTitle.includes('just a moment') || lowBody.includes('verify you are human') || lowBody.includes('checking your browser')) {
-                vendor = 'cloudflare';
-                challenge_type = hasTsWidget ? 'turnstile' : 'interstitial';
-            } else if (url.includes('/sorry/') || lowBody.includes('unusual traffic from your computer network')) {
+            let requires_human = true;
+            if (url.includes('/sorry/') || lowBody.includes('unusual traffic from your computer network')) {
                 vendor = 'google';
                 challenge_type = 'google_sorry';
-            } else if (document.querySelector('.g-recaptcha, iframe[src*="google.com/recaptcha"]') || html.includes('recaptcha/api.js')) {
-                vendor = 'google';
-                challenge_type = 'recaptcha';
-            } else if (document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]') || html.includes('js.hcaptcha.com')) {
-                vendor = 'hcaptcha';
-                challenge_type = 'hcaptcha';
-            } else if (html.includes('geo.captcha-delivery.com') || html.includes('datadome')) {
+            } else if (visible('iframe[src*="captcha-delivery.com"]')) {
                 vendor = 'datadome';
                 challenge_type = 'interstitial';
-            } else if (html.includes('perimeterx') || html.includes('_pxhd') || lowBody.includes('press & hold')) {
+            } else if (lowBody.includes('press & hold') || visible('#px-captcha')) {
                 vendor = 'perimeterx';
                 challenge_type = 'press_and_hold';
-            } else if (lowBody.includes('access denied') && html.includes('akamai')) {
-                vendor = 'akamai';
+            } else if (lowTitle.startsWith('access denied') || lowBody.trim().startsWith('access denied')) {
+                vendor = (lowBody.includes('akamai') || document.querySelector('script[src*="akamai"]')) ? 'akamai' : 'unknown';
                 challenge_type = 'waf_block';
+            } else if (visible(hcaptcha)) {
+                vendor = 'hcaptcha';
+                challenge_type = 'hcaptcha';
+            } else if (visible(recaptcha)) {
+                vendor = 'google';
+                challenge_type = 'recaptcha';
+            } else if (wall || visible(ts)) {
+                vendor = 'cloudflare';
+                challenge_type = wall ? 'interstitial' : 'turnstile';
+            } else {
+                requires_human = false;
+                if (hasTsWidget || document.querySelector('script[src*="challenges.cloudflare.com/turnstile"]')) {
+                    vendor = 'cloudflare';
+                    challenge_type = 'turnstile';
+                } else if (document.querySelector('script[src*="hcaptcha.com"]')) {
+                    vendor = 'hcaptcha';
+                    challenge_type = 'hcaptcha';
+                } else if (document.querySelector('script[src*="recaptcha/api.js"]')) {
+                    vendor = 'google';
+                    challenge_type = 'recaptcha';
+                }
             }
 
+            if (answered) requires_human = false;
             return {
                 detected: vendor !== null,
+                requires_human,
+                page_ready: ready,
                 vendor,
                 challenge_type,
                 turnstile_widget: hasTsWidget,

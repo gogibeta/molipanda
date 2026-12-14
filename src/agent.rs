@@ -4,7 +4,9 @@ use serde_json::{json, Map, Value};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex, Notify};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch, Mutex, Notify};
+use tokio::time::{timeout_at, Instant};
 
 use crate::cdp::BrowserController;
 use crate::decision::DecisionClient;
@@ -46,6 +48,92 @@ pub struct AgentEvent {
     pub detail: String,
 }
 
+// A shared banner also reaches clients that open the live view after a CLI/MCP
+// task paused. Dropping a cancelled task must release it, too.
+struct HandoffBanner<'a>(&'a watch::Sender<Option<String>>);
+
+impl<'a> HandoffBanner<'a> {
+    fn show(sender: &'a watch::Sender<Option<String>>, message: String) -> Result<Self> {
+        if !sender.send_if_modified(|current| {
+            if current.is_some() {
+                return false;
+            }
+            *current = Some(message);
+            true
+        }) {
+            return Err(anyhow!("A verification handoff is already active"));
+        }
+        Ok(Self(sender))
+    }
+}
+
+impl Drop for HandoffBanner<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum PageState {
+    Waiting,
+    OriginChanged,
+    Ready,
+}
+
+struct PageGate {
+    origin: Option<url::Origin>,
+    candidate: Option<(String, Instant)>,
+}
+
+impl PageGate {
+    const STABLE: Duration = Duration::from_millis(350);
+
+    fn new(page: &Value) -> Self {
+        Self {
+            origin: Self::origin(page),
+            candidate: None,
+        }
+    }
+
+    fn origin(page: &Value) -> Option<url::Origin> {
+        let url = url::Url::parse(page["url"].as_str()?).ok()?;
+        matches!(url.scheme(), "http" | "https").then(|| url.origin())
+    }
+
+    fn interval(&self) -> Duration {
+        if self.candidate.is_some() {
+            Self::STABLE
+        } else {
+            Duration::from_secs(1)
+        }
+    }
+
+    fn observe(&mut self, page: &Value, now: Instant) -> PageState {
+        let previous = self.candidate.take();
+        let Some(origin) = Self::origin(page) else {
+            return PageState::Waiting;
+        };
+        if self.origin.as_ref() != Some(&origin) {
+            return PageState::OriginChanged;
+        }
+        if page["requires_human"] != false || page["page_ready"] != true {
+            return PageState::Waiting;
+        }
+        let url = page["url"].as_str().unwrap_or_default();
+        if let Some((last, since)) = previous {
+            if last == url {
+                if now.duration_since(since) >= Self::STABLE {
+                    return PageState::Ready;
+                }
+                self.candidate = Some((last, since));
+                return PageState::Waiting;
+            }
+        }
+        self.candidate = Some((url.into(), now));
+        PageState::Waiting
+    }
+}
+
 pub struct AgentSession {
     pub browser: Arc<BrowserController>,
     pub script: Mutex<MoliScript>,
@@ -54,26 +142,16 @@ pub struct AgentSession {
     pub headed_url: Option<String>,
     pub hitl_resume: Arc<Notify>,
     pub hitl_timeout_secs: u64,
+    pub handoff: watch::Sender<Option<String>>,
     pub auto_solve: bool,
 }
 
 impl AgentSession {
-    #[allow(dead_code)]
     pub fn new(
         browser: Arc<BrowserController>,
         llm: Option<Arc<LlmClient>>,
         decision: Option<Arc<DecisionClient>>,
         headed_url: Option<String>,
-    ) -> Self {
-        Self::with_auto_solve(browser, llm, decision, headed_url, true)
-    }
-
-    pub fn with_auto_solve(
-        browser: Arc<BrowserController>,
-        llm: Option<Arc<LlmClient>>,
-        decision: Option<Arc<DecisionClient>>,
-        headed_url: Option<String>,
-        auto_solve: bool,
     ) -> Self {
         let hitl_timeout_secs = std::env::var("MOLIPANDA_HITL_TIMEOUT_SECS")
             .ok()
@@ -89,215 +167,191 @@ impl AgentSession {
             headed_url,
             hitl_resume: Arc::new(Notify::new()),
             hitl_timeout_secs,
-            auto_solve,
+            handoff: watch::channel(None).0,
+            auto_solve: std::env::var("MOLIPANDA_AGENT_AUTO_SOLVE")
+                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(true),
         }
     }
 
-    /// Human-in-the-Loop (HITL) challenge handoff:
-    /// Detects verification/CAPTCHA screens, pauses the autonomous loop so the human
-    /// can complete verification in the Headed UI, auto-resumes as soon as the page
-    /// clears (or when the user clicks Resume), and optionally persists cookies.
+    /// Called before each autonomous decision. Only a fresh observation can resume it.
     pub async fn wait_for_human_if_challenged(
         &self,
         step: usize,
         engine: &str,
         events: &Option<mpsc::UnboundedSender<AgentEvent>>,
     ) -> Result<bool> {
-        let ch = match self.browser.detect_challenge().await {
-            Ok(v) => v,
-            Err(_) => return Ok(false),
-        };
-        if !ch.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let report = self
+            .wait_for_page(self.hitl_timeout_secs, |kind, detail| {
+                eprintln!("[{kind}] {detail}");
+                emit(
+                    events,
+                    AgentEvent {
+                        kind: kind.into(),
+                        step,
+                        engine: engine.into(),
+                        action: "verification".into(),
+                        confidence: None,
+                        detail,
+                    },
+                );
+            })
+            .await?;
+        // A new tab has no page to inspect before the first navigation.
+        if report["status"] == "not_ready" && report["url"] == "about:blank" {
             return Ok(false);
         }
-        let ctype = ch
-            .get("challenge_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("verification_challenge")
-            .to_string();
-
-        // Automatic solver first. A challenge that was already issued can be
-        // answered in-browser (Turnstile click + token, or managed-challenge
-        // cf_clearance); only fall back to the human handoff when it fails.
-        if self.auto_solve {
-            let timeout = std::env::var("MOLIPANDA_SOLVER_TIMEOUT_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(45);
-            let opts = crate::solver::SolveOptions {
-                timeout: std::time::Duration::from_secs(timeout.max(5)),
-                ..Default::default()
-            };
-            let res = crate::solver::solve_current(&self.browser, &opts).await;
-            if res.solved {
-                let detail = format!(
-                    "Auto-solved {} ({}) in {}ms with {} click(s)",
-                    res.captcha, res.result, res.duration_ms, res.clicks
-                );
-                eprintln!("[solver] {}", detail);
-                emit(
-                    events,
-                    AgentEvent {
-                        kind: "challenge_solved".to_string(),
-                        step,
-                        engine: engine.to_string(),
-                        action: res.kind.clone(),
-                        confidence: None,
-                        detail: detail.clone(),
-                    },
-                );
-                if let Ok(jar_path) = std::env::var("MOLIPANDA_COOKIE_JAR") {
-                    if !jar_path.trim().is_empty() {
-                        let _ = self.browser.save_cookies_file(Path::new(&jar_path)).await;
-                    }
-                }
-                return Ok(true);
-            }
-            eprintln!(
-                "[solver] could not clear {} ({} click(s), {}ms): {}",
-                res.kind,
-                res.clicks,
-                res.duration_ms,
-                res.error.unwrap_or_else(|| "unknown".to_string())
-            );
+        if report["cleared"] != true {
+            return Err(anyhow!(
+                "Manual takeover required: {}",
+                report["status"].as_str().unwrap_or("page unavailable")
+            ));
         }
-        let ui_hint = self
-            .headed_url
-            .as_deref()
-            .map(|u| format!(" Open {} to complete it.", u))
-            .unwrap_or_default();
-        let pause_msg = format!(
-            "Verification screen detected ({}). Complete it in the live browser — MoliPanda will auto-resume once cleared (timeout {}s).{}",
-            ctype, self.hitl_timeout_secs, ui_hint
-        );
-        eprintln!("[HITL pause] {}", pause_msg);
-        emit(
-            events,
-            AgentEvent {
-                kind: "challenge_pause".to_string(),
-                step,
-                engine: engine.to_string(),
-                action: ctype.clone(),
-                confidence: None,
-                detail: pause_msg,
-            },
-        );
-
-        let started = tokio::time::Instant::now();
-        let deadline = started + std::time::Duration::from_secs(self.hitl_timeout_secs);
-        let mut resumed_manually = false;
-        loop {
-            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                let msg = format!(
-                    "Verification ({}) not cleared within {}s; paused for manual takeover.",
-                    ctype, self.hitl_timeout_secs
-                );
-                emit(
-                    events,
-                    AgentEvent {
-                        kind: "handoff".to_string(),
-                        step,
-                        engine: engine.to_string(),
-                        action: ctype,
-                        confidence: None,
-                        detail: msg.clone(),
-                    },
-                );
-                return Err(anyhow!(msg));
-            }
-            tokio::select! {
-                _ = self.hitl_resume.notified() => {
-                    resumed_manually = true;
-                    break;
-                }
-                _ = tokio::time::sleep(rem.min(std::time::Duration::from_millis(1200))) => {
-                    if let Ok(cur) = self.browser.detect_challenge().await {
-                        if !cur.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Ok(jar_path) = std::env::var("MOLIPANDA_COOKIE_JAR") {
-            if !jar_path.trim().is_empty() {
-                let _ = self.browser.save_cookies_file(Path::new(&jar_path)).await;
-            }
-        }
-        let waited_ms = started.elapsed().as_millis();
-        let resume_msg = if resumed_manually {
-            format!("Manual Resume clicked after {}ms — continuing task", waited_ms)
-        } else {
-            format!("Verification cleared after {}ms — auto-resuming task", waited_ms)
-        };
-        eprintln!("[HITL resume] {}", resume_msg);
-        emit(
-            events,
-            AgentEvent {
-                kind: "challenge_resumed".to_string(),
-                step,
-                engine: engine.to_string(),
-                action: "resumed".to_string(),
-                confidence: None,
-                detail: resume_msg,
-            },
-        );
-        Ok(true)
+        Ok(report["was_challenged"] == true)
     }
 
     pub async fn wait_for_challenge_clear(&self, timeout_secs: u64) -> Result<Value> {
-        let started = tokio::time::Instant::now();
-        let initial = self.browser.detect_challenge().await?;
-        if !initial.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
-            return Ok(json!({
-                "cleared": true,
-                "was_challenged": false,
-                "waited_ms": 0,
-                "url": initial.get("url").cloned().unwrap_or(json!("")),
-                "title": initial.get("title").cloned().unwrap_or(json!("")),
-            }));
-        }
-        let deadline = started + std::time::Duration::from_secs(timeout_secs.max(1));
-        loop {
-            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                let cur = self.browser.detect_challenge().await.unwrap_or(initial);
+        self.wait_for_page(timeout_secs, |_, _| {}).await
+    }
+
+    async fn wait_for_page(
+        &self,
+        timeout_secs: u64,
+        event: impl Fn(&str, String),
+    ) -> Result<Value> {
+        let timeout_secs = timeout_secs.max(1);
+        let started = Instant::now();
+        let deadline = started
+            .checked_add(Duration::from_secs(timeout_secs))
+            .ok_or_else(|| anyhow!("Verification timeout is too large"))?;
+        let tab = self
+            .browser
+            .active_tab_id()
+            .await
+            .ok_or_else(|| anyhow!("No active tab"))?;
+        // An action may briefly leave an empty document while the next page loads.
+        // Give it a short settling window without adding a delay to ready pages.
+        let settle = (started + Duration::from_secs(3)).min(deadline);
+        let initial = loop {
+            let page = timeout_at(deadline, self.browser.detect_challenge())
+                .await
+                .map_err(|_| anyhow!("Initial verification check timed out"))??;
+            if self.browser.active_tab_id().await.as_ref() != Some(&tab) {
+                return Err(anyhow!("Tab changed during verification check"));
+            }
+            let blocked = page["requires_human"]
+                .as_bool()
+                .ok_or_else(|| anyhow!("Verification state unavailable"))?;
+            if blocked {
+                break page;
+            }
+            let ready = page["page_ready"] == true;
+            let blank = page["url"] == "about:blank";
+            if ready || blank || Instant::now() >= settle {
                 return Ok(json!({
-                    "cleared": false,
-                    "was_challenged": true,
+                    "status": if ready { "no_challenge" } else { "not_ready" },
+                    "cleared": ready, "was_challenged": false,
                     "waited_ms": started.elapsed().as_millis() as u64,
-                    "challenge_type": cur.get("challenge_type").cloned().unwrap_or(json!(null)),
-                    "headed_url": self.headed_url,
+                    "url": page["url"], "title": page["title"],
                 }));
             }
-            tokio::select! {
-                _ = self.hitl_resume.notified() => {
-                    let cur = self.browser.detect_challenge().await.unwrap_or(json!({}));
-                    return Ok(json!({
-                        "cleared": true,
-                        "was_challenged": true,
-                        "resumed_manually": true,
-                        "waited_ms": started.elapsed().as_millis() as u64,
-                        "title": cur.get("title").cloned().unwrap_or(json!("")),
-                    }));
-                }
-                _ = tokio::time::sleep(rem.min(std::time::Duration::from_millis(1000))) => {
-                    if let Ok(cur) = self.browser.detect_challenge().await {
-                        if !cur.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
+            tokio::time::sleep_until((Instant::now() + Duration::from_millis(150)).min(settle))
+                .await;
+        };
+
+        // Try the installed solvers before asking the human. A free token keeps
+        // the agent autonomous; a failure costs one bounded attempt.
+        if self.auto_solve {
+            let secs = std::env::var("MOLIPANDA_AGENT_SOLVE_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(30);
+            let opts = crate::solver::SolveOptions {
+                timeout: Duration::from_secs(secs.max(5)),
+                ..crate::solver::SolveOptions::from_env()
+            };
+            if let Ok(result) = timeout_at(
+                (Instant::now() + Duration::from_secs(secs + 20)).min(deadline),
+                crate::solver::solve_current(&self.browser, &opts),
+            )
+            .await
+            {
+                if result.solved {
+                    event("challenge_solved", format!("Auto-solved by {} ({})", result.result, secs));
+                    let _ = self.browser.reload().await;
+                    if let Ok(page) = timeout_at(deadline, self.browser.detect_challenge()).await.unwrap_or(Ok(Value::Null)) {
+                        if page["requires_human"] == false {
                             return Ok(json!({
-                                "cleared": true,
-                                "was_challenged": true,
-                                "resumed_manually": false,
+                                "status": "page_ready", "cleared": true, "was_challenged": true,
+                                "solved_by": result.result,
                                 "waited_ms": started.elapsed().as_millis() as u64,
-                                "title": cur.get("title").cloned().unwrap_or(json!("")),
+                                "url": page["url"], "title": page["title"],
                             }));
                         }
                     }
+                } else {
+                    event("challenge_solver_failed", result.error.clone().unwrap_or_else(|| result.result.clone()));
                 }
             }
         }
+        let kind = initial["challenge_type"].as_str().unwrap_or("verification");
+        let message = format!(
+            "Human verification required ({kind}). Complete the check in this tab and continue to the next page. Waiting up to {timeout_secs}s. {}",
+            self.headed_url.as_deref().unwrap_or("")
+        );
+        let _banner = HandoffBanner::show(&self.handoff, message.clone())?;
+        event("challenge_pause", message);
+
+        let mut gate = PageGate::new(&initial);
+        let status = loop {
+            if Instant::now() >= deadline {
+                break "timeout";
+            }
+            // A button press only requests a fresh sample. It never proves clearance.
+            tokio::select! {
+                _ = self.hitl_resume.notified() => {},
+                _ = tokio::time::sleep_until((Instant::now() + gate.interval()).min(deadline)) => {},
+            }
+            if Instant::now() >= deadline {
+                break "timeout";
+            }
+            if self.browser.active_tab_id().await.as_ref() != Some(&tab) {
+                break "tab_changed";
+            }
+            let page = match timeout_at(deadline, self.browser.detect_challenge()).await {
+                Ok(Ok(page)) => page,
+                Ok(Err(_)) => Value::Null, // e.g. execution context lost during navigation
+                Err(_) => break "timeout",
+            };
+            if self.browser.active_tab_id().await.as_ref() != Some(&tab) {
+                break "tab_changed";
+            }
+            match gate.observe(&page, Instant::now()) {
+                PageState::Waiting => continue,
+                PageState::OriginChanged => break "origin_changed",
+                PageState::Ready => {
+                    let ms = started.elapsed().as_millis() as u64;
+                    event(
+                        "challenge_resumed",
+                        format!("Verification screen gone after {ms}ms; refreshing page context."),
+                    );
+                    return Ok(json!({
+                        "status": "page_ready", "cleared": true, "was_challenged": true,
+                        "resumed_manually": false, "waited_ms": ms,
+                        "url": page["url"], "title": page["title"],
+                    }));
+                }
+            }
+        };
+        event(
+            "handoff",
+            format!("Verification not confirmed ({status}); manual takeover required."),
+        );
+        Ok(json!({
+            "status": status, "cleared": false, "was_challenged": true,
+            "waited_ms": started.elapsed().as_millis() as u64,
+            "challenge_type": kind, "headed_url": self.headed_url,
+        }))
     }
 
     pub fn active_engine_label(&self) -> String {
@@ -702,7 +756,10 @@ impl AgentSession {
         let mut prev_url = String::new();
         let mut prev_elem_set: std::collections::HashSet<String> = std::collections::HashSet::new();
         for step in 1..=max_steps {
-            self.wait_for_human_if_challenged(step, &engine, &events).await?;
+            if self.wait_for_human_if_challenged(step, &engine, &events).await? {
+                prev_elem_set.clear();
+                history.push("Human handoff finished. Reassess the current page before acting.".into());
+            }
             let snap = self.browser.extract_snapshot().await?;
             let mut criteria = Map::new();
             criteria.insert(
@@ -1031,7 +1088,16 @@ impl AgentSession {
         }];
 
         for step in 1..=max_steps {
-            self.wait_for_human_if_challenged(step, &engine, &events).await?;
+            if self.wait_for_human_if_challenged(step, &engine, &events).await? {
+                let tree = self.browser.extract_tree().await?;
+                messages.push(ChatMessage {
+                    role: "user".into(),
+                    content: format!(
+                        "Human handoff finished. Check the current page before acting; do not repeat completed steps.\nObservation:\n{}",
+                        tree.chars().take(6000).collect::<String>()
+                    ),
+                });
+            }
             let reply = llm.complete(AGENT_SYSTEM_PROMPT, &messages).await?;
             let cleaned = match extract_json_object(&reply) {
                 Ok(c) => c,
@@ -1312,4 +1378,192 @@ fn extract_first_url(s: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use axum::{extract::ws::WebSocketUpgrade, routing::get, Json, Router};
+
+    fn sample(blocked: bool) -> Value {
+        json!({
+            "url": "https://example.invalid/form", "title": "Form",
+            "challenge_type": "turnstile", "requires_human": blocked, "page_ready": true
+        })
+    }
+
+    #[test]
+    fn interrupted_or_unrelated_observations_do_not_resume() {
+        let start = Instant::now();
+        let clear = sample(false);
+        let mut gate = PageGate::new(&sample(true));
+        for interruption in [
+            Value::Null,
+            sample(true),
+            json!({"url": "about:blank", "requires_human": false, "page_ready": true}),
+            json!({"url": clear["url"], "requires_human": false, "page_ready": false}),
+            json!({"url": clear["url"], "page_ready": true}),
+        ] {
+            assert_eq!(gate.observe(&clear, start), PageState::Waiting);
+            assert_eq!(
+                gate.observe(&interruption, start + PageGate::STABLE),
+                PageState::Waiting
+            );
+        }
+        let mut other = clear.clone();
+        other["url"] = json!("https://other.invalid/");
+        assert_eq!(gate.observe(&other, start), PageState::OriginChanged);
+        assert_eq!(gate.observe(&clear, start), PageState::Waiting);
+        assert_eq!(gate.observe(&clear, start), PageState::Waiting);
+        let mut next = clear.clone();
+        next["url"] = json!("https://example.invalid/next");
+        assert_eq!(
+            gate.observe(&next, start + PageGate::STABLE),
+            PageState::Waiting
+        );
+        assert_eq!(
+            gate.observe(&next, start + PageGate::STABLE * 2),
+            PageState::Ready
+        );
+    }
+
+    // Exercise real CDP requests over loopback, with no engine, provider, or credentials.
+    async fn session(page: watch::Receiver<Value>) -> AgentSession {
+        use crate::llm::{LlmConfig, LlmProvider};
+
+        let app = Router::new()
+            .route(
+                "/chat/completions",
+                axum::routing::post(|Json(body): Json<Value>| async move {
+                    // Echo the actual observation received by the model, not the page fixture.
+                    let messages = body["messages"].as_array().unwrap();
+                    let answer = &messages.last().unwrap()["content"];
+                    let reply = json!({"action":"done", "answer":answer}).to_string();
+                    Json(json!({"choices":[{"message":{"content":reply}}]}))
+                }),
+            )
+            .route(
+                "/json/list",
+                get(|| async { Json(json!([{"id":"a"}, {"id":"b"}])) }),
+            )
+            .route(
+                "/devtools/page/{id}",
+                get(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        use axum::extract::ws::Message;
+                        while let Some(Ok(Message::Text(text))) = socket.recv().await {
+                            let req: Value = serde_json::from_str(&text).unwrap();
+                            let result = if req["method"] == "Runtime.evaluate" {
+                                let expression = req["params"]["expression"].as_str().unwrap();
+                                let value = if expression.contains("requires_human") {
+                                    page.borrow().clone()
+                                } else if page.borrow()["requires_human"] == false {
+                                    json!("Fresh page: order confirmed")
+                                } else {
+                                    json!("Stale verification screen")
+                                };
+                                json!({"result": {"value": value}})
+                            } else {
+                                json!({})
+                            };
+                            let reply = json!({"id": req["id"], "result": result});
+                            if socket
+                                .send(Message::Text(reply.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let browser = BrowserController::connect(format!("http://{addr}"))
+            .await
+            .unwrap();
+        let llm = LlmClient::new(LlmConfig {
+            provider: LlmProvider::OpenAiCompat,
+            base_url: format!("http://{addr}"),
+            api_key: "local-fixture".into(),
+            model: "fixture".into(),
+        })
+        .unwrap();
+        let mut session = AgentSession::new(Arc::new(browser), Some(Arc::new(llm)), None, None);
+        // The fixture models only the human wait; solver attempts are covered elsewhere.
+        session.auto_solve = false;
+        session
+    }
+
+    #[tokio::test]
+    async fn recheck_cannot_resume_the_agent_until_the_page_clears() {
+        let (page, rx) = watch::channel(sample(true));
+        let sess = session(rx).await;
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let wait = sess.run_llm_task("Read the order status", 1, Some(tx));
+        tokio::pin!(wait);
+        tokio::select! {
+            event = events.recv() => assert_eq!(event.unwrap().kind, "challenge_pause"),
+            result = &mut wait => panic!("unexpected early return: {result:?}"),
+        }
+        assert!(sess.handoff.subscribe().borrow().is_some());
+        sess.hitl_resume.notify_waiters();
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err());
+        assert!(events.try_recv().is_err());
+        page.send_replace(sample(false));
+        sess.hitl_resume.notify_waiters();
+        let answer = tokio::time::timeout(Duration::from_secs(3), wait)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(answer.contains("Fresh page: order confirmed"));
+        assert!(!answer.contains("Stale verification screen"));
+        assert_eq!(events.recv().await.unwrap().kind, "challenge_resumed");
+        assert!(sess.handoff.borrow().is_none());
+        let ordinary = sess.wait_for_challenge_clear(1).await.unwrap();
+        assert_eq!(ordinary["status"], "no_challenge");
+        assert_eq!(ordinary["was_challenged"], false);
+
+        page.send_replace(
+            json!({"url":"about:blank", "page_ready": false, "requires_human": false}),
+        );
+        let blank = sess.wait_for_challenge_clear(1).await.unwrap();
+        assert_eq!(blank["status"], "not_ready");
+        assert_eq!(blank["cleared"], false);
+        page.send_replace(Value::Null);
+        assert!(sess.wait_for_challenge_clear(1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn mcp_timeout_tab_change_and_cancellation_release_banner() {
+        let (page, rx) = watch::channel(sample(true));
+        let sess = session(rx).await;
+        let timed_out = sess.wait_for_challenge_clear(1).await.unwrap();
+        assert_eq!(timed_out["status"], "timeout");
+        assert_eq!(timed_out["cleared"], false);
+        assert!(sess.handoff.borrow().is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), sess.wait_for_challenge_clear(5))
+                .await
+                .is_err()
+        );
+        assert!(sess.handoff.borrow().is_none());
+
+        let mut banner = sess.handoff.subscribe();
+        let change_tab = async {
+            banner.changed().await.unwrap();
+            sess.browser.attach_tab("b").await.unwrap();
+            page.send_replace(sample(false));
+            sess.hitl_resume.notify_waiters();
+        };
+        let (result, ()) = tokio::join!(sess.wait_for_challenge_clear(3), change_tab);
+        let result = result.unwrap();
+        assert_eq!(result["status"], "tab_changed");
+        assert_eq!(result["cleared"], false);
+        assert!(sess.handoff.borrow().is_none());
+    }
 }

@@ -1,5 +1,6 @@
 mod agent;
 mod cdp;
+mod captcha_api;
 mod cfsolve;
 mod decision;
 mod headed_ui;
@@ -289,13 +290,10 @@ enum Commands {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // The CDP navigation path reads these so every open (fetch, MCP goto, agent
-    // goto, script replay) gets the same solver policy without threading config
-    // through every layer.
-    std::env::set_var(
-        "MOLIPANDA_AUTO_SOLVE",
-        if cli.browser.no_auto_solve { "0" } else { "1" },
-    );
+    // Interactive and MCP navigation must return control for human handoff.
+    let auto_solve = cli.browser.auto_solve()
+        && !matches!(cli.command, Commands::Agent { .. } | Commands::Mcp { .. } | Commands::Serve { .. });
+    std::env::set_var("MOLIPANDA_AUTO_SOLVE", if auto_solve { "1" } else { "0" });
     std::env::set_var(
         "MOLIPANDA_SOLVER_TIMEOUT_SECS",
         cli.browser.solver_timeout.max(5).to_string(),
@@ -324,7 +322,7 @@ async fn main() -> Result<()> {
                 .eval("window.screen.height - window.screen.availHeight")
                 .await?;
             let (llm, dec) = cli.ai.build_clients(false)?;
-            let sess = AgentSession::with_auto_solve(Arc::new(browser), llm, dec, None, cli.browser.auto_solve());
+            let sess = AgentSession::new(Arc::new(browser), llm, dec, None);
             println!("CDP ready: {} ({} tab)", proc.http_base(), tabs.len());
             println!("AI engine: {}", sess.active_engine_label());
             println!(
@@ -491,7 +489,7 @@ async fn main() -> Result<()> {
                 .auto_load_profile_cookies(cli.browser.profile_dir.as_deref())
                 .await;
             let (llm, dec) = cli.ai.build_clients(true)?;
-            let sess = Arc::new(AgentSession::with_auto_solve(browser.clone(), llm, dec, None, cli.browser.auto_solve()));
+            let sess = Arc::new(AgentSession::new(browser.clone(), llm, dec, None));
             let _ui_handle = if cli.browser.headed {
                 let (url, h) =
                     start_headed_ui(sess.clone(), &cli.browser.ui_host, cli.browser.ui_port)
@@ -518,7 +516,7 @@ async fn main() -> Result<()> {
                 .auto_load_profile_cookies(cli.browser.profile_dir.as_deref())
                 .await;
             let (llm, dec) = cli.ai.build_clients(false)?;
-            let sess = Arc::new(AgentSession::with_auto_solve(browser.clone(), llm, dec, None, cli.browser.auto_solve()));
+            let sess = Arc::new(AgentSession::new(browser.clone(), llm, dec, None));
             println!("Moli CDP server: {}", proc.http_base());
             println!("AI engine: {}", sess.active_engine_label());
             if cli.browser.headed {
@@ -554,12 +552,11 @@ async fn main() -> Result<()> {
             } else {
                 None
             };
-            let session = Arc::new(AgentSession::with_auto_solve(
+            let session = Arc::new(AgentSession::new(
                 browser.clone(),
                 llm_client,
                 dec_client,
                 expected_ui,
-                cli.browser.auto_solve(),
             ));
 
             let _ui_handle = if cli.browser.headed {
@@ -603,12 +600,11 @@ async fn main() -> Result<()> {
             } else {
                 None
             };
-            let session = Arc::new(AgentSession::with_auto_solve(
+            let session = Arc::new(AgentSession::new(
                 browser.clone(),
                 llm_client,
                 dec_client,
                 expected_ui.clone(),
-                cli.browser.auto_solve(),
             ));
 
             let (headed_url, _ui_handle) = if cli.browser.headed {

@@ -31,11 +31,18 @@ pub struct Outcome {
     pub clearance: Option<String>,
 }
 
-/// Whether the user asked for this backend.
+/// Whether the user asked for this backend. It is on unless explicitly disabled,
+/// because a missing installation costs only a cheap filesystem check.
 pub fn enabled() -> bool {
     std::env::var("MOLIPANDA_CFSOLVE")
         .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(false)
+        .unwrap_or(true)
+}
+
+/// Enabled *and* installed: the solver is only offered when both the binary and a
+/// profile exist, so a default install never reports a spurious fallback error.
+pub fn available() -> bool {
+    enabled() && binary().is_some() && binary().and_then(|bin| profile(&bin)).is_some()
 }
 
 fn binary() -> Option<PathBuf> {
@@ -45,7 +52,14 @@ fn binary() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    // Fall back to `challenge` on PATH so an installed tool needs no config.
+    // An installed tool needs no configuration: look beside the user's data
+    // directory first, then on PATH.
+    if let Some(data) = dirs::data_dir() {
+        let candidate = data.join("molipanda").join("cfsolve").join("challenge");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join("challenge"))
@@ -120,6 +134,12 @@ pub async fn run(url: &str, sitekey: Option<&str>, timeout: Duration) -> Result<
     if let Some(sitekey) = sitekey.filter(|key| !key.is_empty()) {
         command.arg("--sitekey").arg(sitekey);
     }
+    // Keep the solver's egress identical to the browser's when a proxy is set.
+    if let Ok(proxy) = std::env::var("MOLIPANDA_CFSOLVE_PROXY") {
+        if !proxy.trim().is_empty() {
+            command.arg("--proxy").arg(proxy.trim());
+        }
+    }
 
     let output = tokio::time::timeout(timeout, command.output())
         .await
@@ -178,9 +198,27 @@ pub async fn attempt(
         return report;
     }
     if let Some(clearance) = outcome.clearance {
+        // A clearance cookie is bound to the identity that earned it. Without this
+        // override the reload fails the check for the browser's own User-Agent.
+        if let Ok(text) = std::fs::read_to_string(profile(&binary().unwrap_or_default()).unwrap_or_default()) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                let headers = &json["transport"]["headers"];
+                let ua = headers
+                    .as_object()
+                    .and_then(|map| map.iter().find(|(k, _)| k.eq_ignore_ascii_case("user-agent")))
+                    .and_then(|(_, v)| v.as_str());
+                if let Some(ua) = ua {
+                    let platform = if ua.contains("iPhone") { "iPhone" } else if ua.contains("Android") { "Linux armv8l" } else { "Linux x86_64" };
+                    let _ = browser.set_user_agent_override(ua, platform).await;
+                }
+            }
+        }
         let _ = browser
             .set_cookie("cf_clearance", &clearance, None, Some("/"), Some(url), Some(true), Some(true))
             .await;
+        // The cookie only grants access on the next navigation, and the wall is
+        // still displayed in the current document.
+        let _ = browser.reload_plain().await;
         report.solved = true;
         report.result = "clearance".to_string();
         report.clearance = Some(clearance);
@@ -215,8 +253,8 @@ mod tests {
     }
 
     #[test]
-    fn disabled_by_default() {
-        // The test process never sets the opt-in flag.
-        assert!(!enabled());
+    fn enabled_unless_explicitly_disabled() {
+        // Default is on; availability additionally requires an installation.
+        assert!(enabled() || std::env::var("MOLIPANDA_CFSOLVE").is_ok());
     }
 }

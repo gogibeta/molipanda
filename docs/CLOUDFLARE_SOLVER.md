@@ -1,69 +1,54 @@
-# Cloudflare / Turnstile solver — implementation notes and live tests
+# Verification in agent mode
 
-Date: 2026-12-14  
-Host: InstaBox Linux sandbox `m_agrhieopiohup4pzykjvsnaray` (Debian 13, 4 vCPU / 8 GiB)  
-Engine: **patched Moli 1.1.32** (see `MOLI_ENGINE_PATCH.md`)  
-Controller: MoliPanda 0.4.3, native Rust. **No Chromium in the default path.**
+## What the providers support
 
-## Root cause found
+| Source | Consequence for an agent |
+|---|---|
+| [Cloudflare browser support](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/) | Automated browsers are unsupported for production challenges. A custom engine is not guaranteed to render or complete them, even with a human present. |
+| [Turnstile testing](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) and [server validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) | Test keys provide predictable integration tests. Production secrets reject dummy tokens. A site's server must validate responses. |
+| [hCaptcha developer guide](https://docs.hcaptcha.com/) | Verify on the server. On an owned test system exercise both test-key success and invalid-response rejection. |
+| [Google reCAPTCHA verification](https://developers.google.com/recaptcha/docs/verify) | Verification is server-side; a response is single-use and valid for two minutes. |
 
-Stock Moli got past the TCP/TLS layer but Cloudflare's non-interactive proof
-never completed. The challenge iframe showed:
+A browser controller can observe a page transition. Only the application can
+confirm that the requested operation succeeded. See [STATUS.md](STATUS.md) for
+the observations and [MOLI_ENGINE_PATCH.md](MOLI_ENGINE_PATCH.md) for engine history.
 
-```
-TypeError: Failed to execute 'Worker': This document requires 'TrustedScriptURL'
-assignment for the 'Worker constructor' sink.
-```
+## Agent and MCP contract
 
-The engine also exposed a Windows platform / Client Hints inside the Linux
-challenge iframe, and returned empty WebGL vendor/renderer strings there. The
-three fixes are recorded in `MOLI_ENGINE_PATCH.md`.
+1. Launch `molipanda --headed agent` with a configured model, or run
+   `molipanda --headed mcp` with an MCP client. Open the printed live-view URL.
+2. `agent`, `serve` and `mcp` navigation leave verification to the user. The
+   built-in decision and LLM loops check before each step. An external MCP client
+   should call `detect_challenge` and check `requires_human`. `detected` alone
+   can indicate provider code on an ordinary page.
+3. For an active prompt, call `wait_for_challenge_clear` with `{"timeout_secs":120}`.
+   Allow that much time in the client. Keep the original tab active. Complete
+   verification there; if a widget persists, handle the form yourself before
+   handing control back. **Recheck page** requests an observation, never approval.
+4. A paused task requires two ready, unobstructed samples of the same URL at
+   least 350 ms apart, in the same tab and HTTP(S) origin. Missing, loading or
+   blank observations reset that check. The agent refreshes its view before
+   deciding again. Polling during a handoff does not call the model.
+5. Check the intended result (for example, a confirmation page or the saved
+   record) before claiming success. Avoid repeating a submission made by the user.
 
-## What the solver does
+| `status` | What to do |
+|---|---|
+| `no_challenge` | No active prompt was observed on a ready page. Inspect the task state. |
+| `page_ready` | A previous prompt is no longer visible. Read the fresh page and check the outcome. |
+| `not_ready` | No usable page yet. Inspect navigation; do not assume success. |
+| `timeout`, `tab_changed`, `origin_changed` | Stop and return control to the user. A legitimate cross-origin redirect also requires review. |
+| Tool error | No reliable observation. Do not treat it as clearance. |
 
-- Runs automatically on `goto`, `new_tab`, `reload`, `fetch`, agent loops and the
-  `solve_challenge` MCP tool.
-- Detects Turnstile, Managed Challenge, hCaptcha, reCAPTCHA, FriendlyCaptcha,
-  ALTCHA and CAP.
-- Enumerates frames, pierces closed shadow roots, clicks the real checkbox,
-  reads `cf-turnstile-response`, `window.turnstile.getResponse()`, and a
-  domain-matched `cf_clearance`.
-- Re-navigates once when `cf_clearance` is present but Cloudflare does not
-  redirect.
-- `--no-auto-solve`, `--solver-timeout`, `--solver-clicks` control it.
+The default agent wait is 180 seconds (`MOLIPANDA_HITL_TIMEOUT_SECS`); MCP
+defaults to 120. A timed-out wait does not keep a suspended task alive. If Moli
+cannot render the verification, the user can finish the task separately in a
+supported browser. There is no automatic transfer between browsers.
 
-## Live tests (patched native engine)
+## Repeatable checks
 
-Current truth lives in [`STATUS.md`](STATUS.md). The table below records what a command
-actually printed, not what was hoped for.
-
-| URL | Result |
-| :--- | :--- |
-| demo.turnstile.workers.dev | dummy `XXXX.DUMMY.TOKEN.XXXX` (**test sitekey**) |
-| 2captcha.com/demo/cloudflare-turnstile | dummy `XXXX.DUMMY.TOKEN.XXXX` (**test sitekey**) |
-| **100milionseek.top/signup** | **no token** (real sitekey `0x4AAAAAAF90sonhEtKz99j2`) |
-| nowsecure.nl / producthunt.com / dnstest.dev | real page, no challenge needed |
-| basescan.org / bscscan.com / tronscan.org / glassdoor.com | `cf_clearance` stored, **wall still shown** |
-| g2.com | DataDome (not Cloudflare) |
-
-The dummy token is issued without validating any proof, so it proves the pipeline
-runs — not that a challenge was solved.
-
-On a real sitekey the proof POST to `/cdn-cgi/challenge-platform/h/b/fo/…` is
-rejected and Cloudflare returns a fresh ~276 KB program. No real-sitekey token has
-ever been observed. Real Chrome on the same host and IP gets a 730-char token,
-which is why this is treated as an engine gap rather than an IP reputation issue.
-
-Fixed along the way but **not** causal: `brunhild` is IPv6-only (upload was dead
-on IPv4-only hosts) and every canvas font family measured identically.
-
-## Reproduce
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-molipanda doctor
-molipanda solve https://basescan.org --timeout 30 --json
-molipanda solve https://2captcha.com/demo/cloudflare-turnstile --timeout 30 --json
-molipanda fetch https://bscscan.com --dump title
-molipanda --no-auto-solve fetch https://basescan.org --dump title
-```
+Run `cargo test --locked --bins handoff_tests` and `cargo test --locked --bins reporting_tests`.
+For an end-to-end Moli smoke test use an owned page with a visible test widget,
+a hidden-widget control, and a distinct confirmation page. Check timeout and
+server rejection as well as acceptance. Keep the server result separate from
+the browser's `page_ready` observation.

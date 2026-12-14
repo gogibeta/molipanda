@@ -9,10 +9,10 @@ Read in this order.
 | `MISTAKES.md` | What I got wrong and the rule that prevents a repeat. |
 | `handoff/LATEST.md` | Where things run, how to rebuild, what was true at handoff. |
 | `LESSONS.md` | Append-only `TRIGGER -> RULE` log. |
-| `CLOUDFLARE_SOLVER.md` | How the solver is built (frames, shadow DOM, token reads). |
+| `CLOUDFLARE_SOLVER.md` | Agent handoff, MCP statuses, provider references and test scope. |
 | `MOLI_ENGINE_PATCH.md` | Exact engine diffs + rebuild steps. |
 | `TEST_SITES.txt` | Challenge page list used for testing. |
-| `CFSOLVE_PATCHES.md` | Edits applied to the third-party cfsolve build (reproducible). |
+| `CFSOLVE_PATCHES.md` | Historical external experiments and their limitations. |
 
 Ground rule: only `STATUS.md` is allowed to claim that something works, and only
 when a command produced that exact output.

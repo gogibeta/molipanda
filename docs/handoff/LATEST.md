@@ -7,27 +7,30 @@ Updated: 2026-12-14 · Read [`../STATUS.md`](../STATUS.md) first, then [`../MIST
 - Code: `C:\Users\akasa\Projects\molipanda` (this repo, branch `main`).
 - Engine source + build host: InstaBox machine `m_agrhieopiohup4pzykjvsnaray`
   (`/data/moli-src`, binaries in `/data/home/.local/bin/`).
-- The API key is **not** in this repo; it lives in the opencode secrets store. Never echo it.
+- Use a securely configured connection; never echo access credentials.
 
-## Current binary state
+## Solver (working)
 
-| Thing | State |
-|---|---|
-| `moli` on the box | patched 1.1.32, installed |
-| `molipanda` on the box | 0.4.3 installed |
-| canvas fontconfig fix | built, installed, measured |
-| `brunhild` IPv4 pin | **manual `/etc/hosts` entry only** |
-| `finalize_report` reporting patch | **written, not compiled** |
-| Chromium / Xvfb | absent |
+Pure-Rust `cfsolve` (upstream `5f60522`) solves production Turnstile in ~6 s and a
+real signup completed end to end (API key issued). Install with
+`bash scripts/install-cfsolve.sh`; MoliPanda finds it automatically and runs it
+before the native click path. Managed-challenge clearance is obtained but Moli is
+still walled (TLS binding). See `STATUS.md` and `CFSOLVE_PATCHES.md`.
 
-## The one command that matters
+## Current state
 
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-molipanda solve https://100milionseek.top/signup --timeout 40 --json
-```
-
-Real sitekey. Expect `tokenlen: 0` today. When this returns a ~700-char token, the work is done.
+- Prior InstaBox installation: patched Moli 1.1.32 and MoliPanda 0.4.3.
+  The new controller changes are local. Do not assume the installed binary
+  contains them. The machine-local hosts change is still an environment difference.
+- See [STATUS.md](../STATUS.md) for site results, test scope and open questions.
+  No evidence identifies a single remaining fix. A response string is not
+  proof of application acceptance.
+- Agent, serve and MCP navigation use human handoff. The shared wait updates
+  the headed UI, binds the wait to one tab and origin, and refreshes the page
+  context after stable observations. [Contract and sources](../CLOUDFLARE_SOLVER.md).
+- Next: run the controlled fixture on Moli via the supplied machine when
+  securely connected. See [TODO.md](../TODO.md). Do not reuse the credential
+  exposed in earlier history.
 
 ## Rebuild the engine
 
@@ -46,18 +49,3 @@ part and compile errors there cost 7 minutes each.
 
 `bindgen 0.73.2` fails against `syn 3` + `prettyplease 0.2` in `aws-lc-sys`. The local registry
 copy is patched to `return Ok(tokens.to_string());`. Re-apply after a `cargo` registry refresh.
-
-## What was true at handoff
-
-- No real-sitekey token has ever been observed.
-- `cf_clearance` is collected on managed-challenge sites but the interstitial stays.
-- Dummy sitekeys produce `XXXX.DUMMY.TOKEN.XXXX` in ~1.4 s — that proves plumbing, not solving.
-- The challenge proof POST (`/fo/…`) is **rejected** on real sitekeys and a fresh ~276 KB
-  program is returned.
-
-## Next three actions
-
-1. `cargo check` + `cargo test -p molipanda reporting_tests` for the reporting patch.
-2. Make the `/fo/` rejection observable (log status + body per attempt).
-3. Run the interactive `3x…FF` sitekey test to separate “DOM/click broken” from
-   “non-interactive proof rejected”.

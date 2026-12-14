@@ -79,3 +79,12 @@ closed shadow root on the host page, not in the child body.
 **Why:** compared one observation in isolation instead of the same observation across a
 known-good case.
 **Rule:** always compare the failing case against a known-good control before concluding.
+
+## 10. Mistook a different failure for a fix
+
+**Claim:** The code gap was gone and a fresh profile would guarantee success.
+**Evidence:** The final five runs all failed. A local error changed, but there
+was no positive outcome. Session indices were also compared to unrelated stored
+reference IDs as if they were the same.
+**Rule:** Separate observations from hypotheses. Test the application outcome
+before declaring success or estimating completion. A UI recheck is not a verdict.
