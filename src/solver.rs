@@ -591,13 +591,14 @@ async fn navigate_raw(browser: &BrowserController, url: &str) {
 
 // Apply the same conservative reporting rules to every exit, including fallbacks.
 // This only downgrades a claim of success; it never schedules another attempt.
-fn finalize_report(mut report: SolveResult) -> SolveResult {
+fn finalize_report(mut report: SolveResult, wall: bool) -> SolveResult {
     if !report.solved {
         return report;
     }
-    if report.challenge {
+    if wall {
         report.solved = false;
         report.result = "blocked".into();
+        report.challenge = true;
         report.error = Some("Verification is still displayed; manual review required".into());
     } else if report.token.as_deref() == Some("XXXX.DUMMY.TOKEN.XXXX") {
         report.solved = false;
@@ -610,7 +611,37 @@ fn finalize_report(mut report: SolveResult) -> SolveResult {
 }
 
 pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> SolveResult {
-    finalize_report(collect_result(browser, opts).await)
+    let report = collect_result(browser, opts).await;
+    // Re-read the live page instead of trusting a flag sampled earlier: a cookie
+    // is not access, and a widget that merely stays on the page (nowsecure.nl)
+    // must not be mistaken for an unsolved wall.
+    let wall = is_interstitial_wall(&probe(browser).await);
+    finalize_report(report, wall)
+}
+
+/// True only when the document is still Cloudflare's challenge *shell*.
+///
+/// Deliberately narrow: a page that keeps an embedded Turnstile widget after
+/// passing looks identical to a wall if you only ask "is a widget present?".
+fn is_interstitial_wall(p: &Probe) -> bool {
+    if p.title.is_empty() {
+        return false;
+    }
+    let title = p.title.to_ascii_lowercase();
+    if title.contains("just a moment")
+        || title.contains("attention required")
+        || title.contains("checking your browser")
+        || title.contains("one more step")
+        || title.contains("security check")
+        || title.contains("please wait")
+    {
+        return true;
+    }
+    let body = p.body.to_ascii_lowercase();
+    body.contains("performing security verification")
+        || body.contains("checking your browser before accessing")
+        || body.contains("enable javascript and cookies to continue")
+        || body.contains("verify you are human by completing the action below")
 }
 
 async fn collect_result(browser: &BrowserController, opts: &SolveOptions) -> SolveResult {
@@ -918,7 +949,7 @@ mod reporting_tests {
         report.challenge = true;
         report.title = "Just a moment...".into();
         report.clearance = Some("fixture".into());
-        let json = serde_json::to_value(finalize_report(report)).unwrap();
+        let json = serde_json::to_value(finalize_report(report, true)).unwrap();
         assert_eq!(json["solved"], false);
         assert_eq!(json["result"], "blocked");
         assert_eq!(json["challenge"], true);
@@ -929,19 +960,19 @@ mod reporting_tests {
     fn dummy_response_is_only_a_test_result() {
         let mut report = observation("token");
         report.token = Some("XXXX.DUMMY.TOKEN.XXXX".into());
-        let report = finalize_report(report);
+        let report = finalize_report(report, false);
         assert!(!report.solved);
         assert_eq!(report.result, "test_token");
     }
 
     #[test]
     fn ordinary_page_and_timeout_are_distinct_non_successes() {
-        let ordinary = finalize_report(observation("none"));
+        let ordinary = finalize_report(observation("none"), false);
         assert!(!ordinary.solved && ordinary.error.is_none());
         let mut timeout = observation("none");
         timeout.solved = false;
         timeout.challenge = true;
         timeout.error = Some("timeout".into());
-        assert_eq!(finalize_report(timeout).error.as_deref(), Some("timeout"));
+        assert_eq!(finalize_report(timeout, true).error.as_deref(), Some("timeout"));
     }
 }
