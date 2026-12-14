@@ -64,31 +64,35 @@ Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the 
 
 ## Installation
 
-### Prerequisites
-
-MoliPanda drives the **Moli** browser binary (`moli` ≥ `1.1.x`). Ensure `moli` is on your `PATH` (e.g. `~/.local/bin/moli`) or pass `--moli-bin /path/to/moli`.
-
-### Option 1: Prebuilt Release (Linux / macOS / Windows)
-
-Download the latest archive from GitHub Releases (`molipanda-linux-x86_64.tar.gz`, `molipanda-linux-aarch64.tar.gz`, `molipanda-macos-aarch64.tar.gz`, or `molipanda-windows-x86_64.zip`) or run the installer script:
+One command installs the controller, the Moli engine (when missing) and the
+pure-Rust challenge solver, and verifies a live widget:
 
 ```bash
-# Linux / macOS (uses gh CLI for private repo access)
-./install.sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/gogibeta/molipanda/main/install.sh | bash
+molipanda setup --verify
 
 # Windows PowerShell
 .\install.ps1
+molipanda setup --install-cfsolve
 ```
 
-### Option 2: Build from Source (Rust 1.80+)
+The solver build is a one-time, offline step (bash, git, Rust, CMake, nasm and a
+C compiler). Without it everything still works; challenges fall back to the
+native click path. Use `--no-cfsolve` to skip it, or `molipanda setup` to see
+what is installed.
 
 ```bash
-git clone https://github.com/gogibeta/molipanda.git
-cd molipanda
-cargo build --release
-cp target/release/molipanda ~/.local/bin/molipanda
-molipanda doctor
+# Build from source instead
+git clone https://github.com/gogibeta/molipanda.git && cd molipanda
+cargo build --release --locked
+./target/release/molipanda setup --install-cfsolve
 ```
+
+### Prerequisites
+
+MoliPanda drives the **Moli** browser binary (`moli` >= `1.1.x`), installed by
+the script or found on `PATH` (or pass `--moli-bin`).
 
 ---
 

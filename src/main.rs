@@ -8,6 +8,7 @@ mod llm;
 mod mcp;
 mod moli;
 mod script;
+mod setup;
 mod sidecar;
 mod solver;
 mod stealth;
@@ -283,6 +284,16 @@ enum Commands {
     },
 
     /// Verify Moli binary, stealth injection, and system readiness
+    Setup {
+        /// Build the solver when it is missing (needs bash, git, cargo, cmake, nasm)
+        #[arg(long)]
+        install_cfsolve: bool,
+
+        /// Solve a live widget to prove the installation works
+        #[arg(long)]
+        verify: bool,
+    },
+
     Doctor,
 }
 
@@ -298,12 +309,18 @@ async fn main() -> Result<()> {
         "MOLIPANDA_SOLVER_TIMEOUT_SECS",
         cli.browser.solver_timeout.max(5).to_string(),
     );
+    crate::setup::hint_if_missing();
     std::env::set_var(
         "MOLIPANDA_SOLVER_CLICKS",
         cli.browser.solver_clicks.max(1).to_string(),
     );
 
     match cli.command {
+        Commands::Setup { install_cfsolve, verify } => {
+            crate::setup::run(install_cfsolve, verify).await?;
+            Ok(())
+        }
+
         Commands::Doctor => {
             let bin = MoliProcess::find_binary(cli.browser.moli_bin.as_ref())?;
             println!("moli binary: {}", bin.display());

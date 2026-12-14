@@ -29,6 +29,12 @@ try {
     Copy-Item -Path (Join-Path $TmpDir "molipanda.exe") -Destination (Join-Path $InstallDir "molipanda.exe") -Force
     Write-Host "==> Installed molipanda.exe to $InstallDir\molipanda.exe"
     Write-Host "Add $InstallDir to your PATH and run: molipanda doctor"
+    $Exe = Join-Path $InstallDir "molipanda.exe"
+    if (Test-Path $Exe) {
+        Write-Host "==> Setting up the pure-Rust challenge solver (bash + cargo + cmake + nasm required)"
+        & $Exe setup --install-cfsolve
+        if ($LASTEXITCODE -ne 0) { Write-Host "note: run '$Exe setup --install-cfsolve' after installing the build tools" }
+    }
 } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }

@@ -42,10 +42,10 @@ pub fn enabled() -> bool {
 /// Enabled *and* installed: the solver is only offered when both the binary and a
 /// profile exist, so a default install never reports a spurious fallback error.
 pub fn available() -> bool {
-    enabled() && binary().is_some() && binary().and_then(|bin| profile(&bin)).is_some()
+    enabled() && binary_path().is_some() && binary_path().and_then(|bin| profile_path(&bin)).is_some()
 }
 
-fn binary() -> Option<PathBuf> {
+pub fn binary_path() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("MOLIPANDA_CFSOLVE_BIN") {
         let path = PathBuf::from(path);
         if path.is_file() {
@@ -66,7 +66,7 @@ fn binary() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-fn profile(bin: &Path) -> Option<PathBuf> {
+pub fn profile_path(bin: &Path) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("MOLIPANDA_CFSOLVE_PROFILE") {
         let path = PathBuf::from(path);
         if path.is_file() {
@@ -111,8 +111,8 @@ fn parse_result(stdout: &str) -> Option<Outcome> {
 
 /// Runs the tool for one URL. `sitekey` narrows the solve to a single widget.
 pub async fn run(url: &str, sitekey: Option<&str>, timeout: Duration) -> Result<Outcome> {
-    let bin = binary().context("cfsolve binary not found (set MOLIPANDA_CFSOLVE_BIN)")?;
-    let profile = profile(&bin).context("cfsolve profile not found (set MOLIPANDA_CFSOLVE_PROFILE)")?;
+    let bin = binary_path().context("cfsolve binary not found (set MOLIPANDA_CFSOLVE_BIN)")?;
+    let profile = profile_path(&bin).context("cfsolve profile not found (set MOLIPANDA_CFSOLVE_PROFILE)")?;
     let work = std::env::temp_dir().join(format!(
         "molipanda-cfsolve-{}-{}",
         std::process::id(),
@@ -200,8 +200,8 @@ pub async fn attempt(
     if let Some(clearance) = outcome.clearance {
         // A clearance cookie is bound to the identity that earned it: IP, and the
         // User-Agent string. Align the browser before installing the cookie.
-        if let Ok(profile_path) = profile(&binary().unwrap_or_default()).context("profile") {
-            if let Ok(text) = std::fs::read_to_string(profile_path) {
+        if let Ok(profile_file) = profile_path(&binary_path().unwrap_or_default()).context("profile") {
+            if let Ok(text) = std::fs::read_to_string(profile_file) {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
                     let headers = &json["transport"]["headers"];
                     let ua = headers

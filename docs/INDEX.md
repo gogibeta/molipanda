@@ -12,7 +12,7 @@ Read in this order.
 | `CLOUDFLARE_SOLVER.md` | Agent handoff, MCP statuses, provider references and test scope. |
 | `MOLI_ENGINE_PATCH.md` | Exact engine diffs + rebuild steps. |
 | `TEST_SITES.txt` | Challenge page list used for testing. |
-| `CFSOLVE_PATCHES.md` | Historical external experiments and their limitations. |
+| `CFSOLVE.md` | How the pure-Rust solver works, how it is installed, measured results and limits. |
 
 Ground rule: only `STATUS.md` is allowed to claim that something works, and only
 when a command produced that exact output.

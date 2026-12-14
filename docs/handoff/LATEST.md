@@ -15,7 +15,7 @@ Pure-Rust `cfsolve` (upstream `5f60522`) solves production Turnstile in ~6 s and
 real signup completed end to end (API key issued). Install with
 `bash scripts/install-cfsolve.sh`; MoliPanda finds it automatically and runs it
 before the native click path. Managed-challenge clearance is obtained but Moli is
-still walled (TLS binding). See `STATUS.md` and `CFSOLVE_PATCHES.md`.
+still walled (TLS binding). See `STATUS.md` and `CFSOLVE.md`.
 
 ## Current state
 

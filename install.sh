@@ -1,71 +1,78 @@
 #!/usr/bin/env bash
+# MoliPanda installer.
+#
+#   curl -fsSL https://raw.githubusercontent.com/gogibeta/molipanda/main/install.sh | bash
+#
+# Options (env or flags):
+#   --from-source     build molipanda from the current checkout/clone
+#   --no-cfsolve      skip the pure-Rust challenge solver build
+#   --no-moli         skip the Moli engine installer
+#   MOLIPANDA_INSTALL_DIR   target bin directory (default ~/.local/bin)
 set -euo pipefail
 
 REPO="${MOLIPANDA_REPO:-gogibeta/molipanda}"
 VERSION="${MOLIPANDA_VERSION:-latest}"
 INSTALL_DIR="${MOLIPANDA_INSTALL_DIR:-$HOME/.local/bin}"
+FROM_SOURCE=0; WITH_CFSOLVE=1; WITH_MOLI=1
+for arg in "$@"; do
+  case "$arg" in
+    --from-source) FROM_SOURCE=1 ;;
+    --no-cfsolve)  WITH_CFSOLVE=0 ;;
+    --no-moli)     WITH_MOLI=0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
-
-case "$OS" in
-  linux)  PLATFORM="linux" ;;
-  darwin) PLATFORM="macos" ;;
-  *) echo "Unsupported OS: $OS"; exit 1 ;;
-esac
-
-case "$ARCH" in
-  x86_64|amd64)   TARGET_ARCH="x86_64" ;;
-  aarch64|arm64)  TARGET_ARCH="aarch64" ;;
-  *) echo "Unsupported arch: $ARCH"; exit 1 ;;
-esac
-
-ASSET="molipanda-${PLATFORM}-${TARGET_ARCH}.tar.gz"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+case "$OS" in linux) PLATFORM=linux ;; darwin) PLATFORM=macos ;; *) echo "unsupported OS: $OS" >&2; exit 1 ;; esac
+case "$ARCH" in x86_64|amd64) TARGET_ARCH=x86_64 ;; aarch64|arm64) TARGET_ARCH=aarch64 ;; *) echo "unsupported arch: $ARCH" >&2; exit 1 ;; esac
 
 mkdir -p "$INSTALL_DIR"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
-echo "==> Installing molipanda (${ASSET}) from ${REPO} (${VERSION})..."
+install_from_source() {
+  local src="${MOLIPANDA_SRC:-$(pwd)}"
+  if [ ! -f "$src/Cargo.toml" ]; then
+    echo "==> Cloning $REPO..."
+    git clone --depth 1 "https://github.com/$REPO.git" "$TMP/molipanda"
+    src="$TMP/molipanda"
+  fi
+  command -v cargo >/dev/null || { echo "cargo is required to build from source" >&2; exit 1; }
+  echo "==> Building molipanda from source..."
+  ( cd "$src" && cargo build --release --locked )
+  install -m 755 "$src/target/release/molipanda" "$INSTALL_DIR/molipanda"
+}
 
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  if [ "$VERSION" = "latest" ]; then
-    gh release download --repo "$REPO" --pattern "$ASSET" --dir "$TMP_DIR"
-  else
-    gh release download "$VERSION" --repo "$REPO" --pattern "$ASSET" --dir "$TMP_DIR"
-  fi
-elif [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
-  TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}"
-  API_URL="https://api.github.com/repos/${REPO}/releases/${VERSION}"
-  [ "$VERSION" != "latest" ] && API_URL="https://api.github.com/repos/${REPO}/releases/tags/${VERSION}"
-  ASSET_URL="$(curl -fsSL -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" \
-    | grep -B3 "\"name\": \"${ASSET}\"" | grep '"url":' | head -n1 | sed -E 's/.*"url": "([^"]+)".*/\1/')"
-  if [ -z "$ASSET_URL" ]; then
-    echo "Error: Could not find asset ${ASSET} in release ${VERSION} of ${REPO}"
-    exit 1
-  fi
-  curl -fsSL -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/octet-stream" -L "$ASSET_URL" -o "${TMP_DIR}/${ASSET}"
+echo "==> Installing molipanda ($PLATFORM-$TARGET_ARCH, $VERSION)"
+if [ "$FROM_SOURCE" = 1 ]; then
+  install_from_source
 else
+  ASSET="molipanda-${PLATFORM}-${TARGET_ARCH}.tar.gz"
   URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
-  [ "$VERSION" != "latest" ] && URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
-  curl -fsSL "$URL" -o "${TMP_DIR}/${ASSET}" || {
-    echo "Download failed. If ${REPO} is private, authenticate with 'gh auth login' or set GH_TOKEN."
-    exit 1
-  }
+  [ "$VERSION" != latest ] && URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
+  if curl -fsSL "$URL" -o "$TMP/$ASSET" && tar -xzf "$TMP/$ASSET" -C "$TMP"; then
+    install -m 755 "$TMP/molipanda" "$INSTALL_DIR/molipanda"
+  else
+    echo "==> No release asset for this platform; building from source instead"
+    install_from_source
+  fi
+fi
+echo "==> Installed $INSTALL_DIR/molipanda"
+
+if [ "$WITH_MOLI" = 1 ] && ! command -v moli >/dev/null 2>&1 && [ ! -x "$INSTALL_DIR/moli" ]; then
+  echo "==> Installing the Moli engine..."
+  curl -fsSL https://moli.sh/install.sh | bash || echo "note: install Moli manually from https://github.com/lexmount/moli"
 fi
 
-tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
-install -m 755 "${TMP_DIR}/molipanda" "${INSTALL_DIR}/molipanda"
-echo "==> Installed molipanda to ${INSTALL_DIR}/molipanda"
-
-# Install Moli engine automatically if not already present
-if ! command -v moli >/dev/null 2>&1 && [ ! -x "${INSTALL_DIR}/moli" ]; then
-  echo "==> Installing Moli browser engine..."
-  curl -fsSL https://moli.sh/install.sh | bash || echo "Note: Install Moli manually from https://github.com/lexmount/moli"
+if [ "$WITH_CFSOLVE" = 1 ]; then
+  echo "==> Setting up the pure-Rust challenge solver"
+  "$INSTALL_DIR/molipanda" setup --install-cfsolve || \
+    echo "note: solver setup incomplete; rerun: molipanda setup --install-cfsolve"
 fi
 
-
-echo ""
-echo "Done! Make sure ${INSTALL_DIR} is in your PATH:"
-echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-echo "Run 'molipanda doctor' to verify stealth & CDP."
+echo
+echo "Done. Ensure $INSTALL_DIR is on PATH:"
+echo "  export PATH=\"$INSTALL_DIR:\$PATH\""
+echo "Verify everything: molipanda setup --verify"
