@@ -29,6 +29,19 @@ try {
     Copy-Item -Path (Join-Path $TmpDir "molipanda.exe") -Destination (Join-Path $InstallDir "molipanda.exe") -Force
     Write-Host "==> Installed molipanda.exe to $InstallDir\molipanda.exe"
     Write-Host "Add $InstallDir to your PATH and run: molipanda doctor"
+    $MoliExe = Join-Path $InstallDir "moli.exe"
+    if (-not (Get-Command moli -ErrorAction SilentlyContinue) -and -not (Test-Path $MoliExe)) {
+        Write-Host "==> Installing the Moli engine..."
+        $MoliAsset = "moli-x86_64-pc-windows-msvc.zip"
+        $MoliZip = Join-Path $TmpDir $MoliAsset
+        try {
+            Invoke-WebRequest -Uri "https://github.com/lexmount/moli/releases/latest/download/$MoliAsset" -OutFile $MoliZip
+            $MoliDir = Join-Path $TmpDir "moli"
+            Expand-Archive -Path $MoliZip -DestinationPath $MoliDir -Force
+            $Found = Get-ChildItem -Path $MoliDir -Recurse -Filter "moli.exe" | Select-Object -First 1
+            if ($Found) { Copy-Item $Found.FullName $MoliExe -Force; Write-Host "==> Installed moli.exe" }
+        } catch { Write-Host "note: install Moli manually from https://github.com/lexmount/moli/releases" }
+    }
     $Exe = Join-Path $InstallDir "molipanda.exe"
     if (Test-Path $Exe) {
         Write-Host "==> Setting up the pure-Rust challenge solver (bash + cargo + cmake + nasm required)"

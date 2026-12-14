@@ -54,7 +54,7 @@ jobs:
           fi
           cargo build --release --bin challenge
           mkdir -p pkg/cfsolve
-          cp target/release/challenge* pkg/cfsolve/
+          cp target/release/challenge pkg/cfsolve/ 2>/dev/null || cp target/release/challenge.exe pkg/cfsolve/
           cp -r profiles pkg/cfsolve/
           # Windows tar treats a drive-letter path as host:path; keep the archive name relative.
           pkg="$PWD/pkg"

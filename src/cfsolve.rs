@@ -52,17 +52,24 @@ pub fn binary_path() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    // An installed tool needs no configuration: look beside the user's data
-    // directory first, then on PATH.
+    // The installed name differs on Windows.
+    let names: &[&str] = if cfg!(target_os = "windows") {
+        &["challenge.exe", "challenge"]
+    } else {
+        &["challenge", "challenge.exe"]
+    };
     if let Some(data) = dirs::data_dir() {
-        let candidate = data.join("molipanda").join("cfsolve").join("challenge");
-        if candidate.is_file() {
-            return Some(candidate);
+        let dir = data.join("molipanda").join("cfsolve");
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|dir| dir.join("challenge"))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|candidate| candidate.is_file())
 }
 

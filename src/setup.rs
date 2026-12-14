@@ -55,11 +55,69 @@ fn line(label: &str, value: Option<&Path>, fallback: &str) {
 /// The script is the same file maintainers run; embedding it keeps a downloaded
 /// binary self-contained. Requires bash, git, cargo, cmake, a C compiler and
 /// nasm for BoringSSL.
+/// Downloads and unpacks the platform archive with the system `tar`.
+///
+/// This keeps first-run setup working on Windows, where `bash` may be absent.
+async fn fetch_prebuilt() -> Result<()> {
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "aarch64",
+        other => other,
+    };
+    let asset = format!("cfsolve-{os}-{arch}.tar.gz");
+    let base = std::env::var("MOLIPANDA_CFSOLVE_DIST").unwrap_or_else(|_| {
+        "https://github.com/gogibeta/molipanda/releases/download/cfsolve-latest".into()
+    });
+    let url = format!("{}/{asset}", base.trim_end_matches('/'));
+    println!("==> Downloading prebuilt solver ({asset})...");
+    let bytes = reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(180))
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let archive = std::env::temp_dir().join(&asset);
+    std::fs::write(&archive, &bytes)?;
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir)?;
+    let status = tokio::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&dir)
+        .arg("--strip-components=1")
+        .status()
+        .await
+        .context("running tar (install a tar that supports --strip-components)")?;
+    let _ = std::fs::remove_file(&archive);
+    if !status.success() {
+        anyhow::bail!("tar failed to unpack {asset}");
+    }
+    let exe = if cfg!(target_os = "windows") { "challenge.exe" } else { "challenge" };
+    if !dir.join(exe).is_file() {
+        anyhow::bail!("{exe} missing after unpacking {asset}");
+    }
+    println!("==> Installed {}", dir.join(exe).display());
+    Ok(())
+}
+
 async fn install_cfsolve() -> Result<()> {
     let script = include_str!("../scripts/install-cfsolve.sh");
     let path = std::env::temp_dir().join(format!("molipanda-cfsolve-{}.sh", std::process::id()));
     std::fs::write(&path, script).with_context(|| format!("writing {}", path.display()))?;
-    println!("==> Building the pure-Rust solver (first run only, ~3-5 min)...");
+    if fetch_prebuilt().await.is_ok() {
+        return Ok(());
+    }
+    println!("==> Prebuilt unavailable; building from source (~3-5 min)...");
     let status = tokio::process::Command::new("bash")
         .arg(&path)
         .status()
