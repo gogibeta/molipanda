@@ -60,6 +60,33 @@ Clearance now works **inside Moli**. The controller had two bugs, not the engine
 `molipanda fetch <url> --dump title` returns the real title after the automatic
 solve, so the agent can immediately act on the next page.
 
+## Install test (fresh HOME, 2026-12-14)
+
+Simulated a new device on InstaBox with an empty `HOME=/data/testhome`:
+
+```bash
+bash install.sh --from-source --no-moli
+# 39 s  build molipanda
+# ~4 min build cfsolve (once)
+# status ready: moli, cfsolve, profile all found
+molipanda setup --verify   # token, 794 chars, 5 s
+molipanda fetch https://basescan.org --dump title   # real title, 6 s
+```
+
+The solver installer is **embedded in the binary**, so a downloaded release can
+set itself up with `molipanda setup --install-cfsolve` without a repository
+checkout. Only the Moli engine install (already present here) was not re-run.
+
+## Project layout
+
+```
+src/          Rust modules (solver, cfsolve, captcha_api, setup, agent, cdp, ...)
+scripts/      install-cfsolve.sh (embedded by setup)
+docs/         STATUS (evidence), CFSOLVE, CLOUDFLARE_SOLVER, TODO, LESSONS
+install.sh    one-command installer (release or --from-source)
+install.ps1   Windows installer
+```
+
 ## Still open
 
 - [x] Validate a full signup end to end (confirmation + API key observed)

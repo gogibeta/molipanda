@@ -309,7 +309,9 @@ async fn main() -> Result<()> {
         "MOLIPANDA_SOLVER_TIMEOUT_SECS",
         cli.browser.solver_timeout.max(5).to_string(),
     );
-    crate::setup::hint_if_missing();
+    if !matches!(&cli.command, Commands::Setup { .. } | Commands::Doctor) {
+        crate::setup::hint_if_missing();
+    }
     std::env::set_var(
         "MOLIPANDA_SOLVER_CLICKS",
         cli.browser.solver_clicks.max(1).to_string(),
