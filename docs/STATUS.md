@@ -1,0 +1,79 @@
+# STATUS — single source of truth
+
+Updated: 2026-12-14
+Engine: patched **Moli 1.1.32** · Controller: **MoliPanda 0.4.3** · **No Chromium** in the default path.
+
+## One-line answer
+
+The pipeline runs end to end (page loads, widget iframe exists, click fires, `cf_clearance`
+lands, proof uploads), but **Cloudflare rejects the proof on real sitekeys**, so a real
+Turnstile/Managed challenge is **not solved yet**. Every token obtained so far came from a
+dummy test sitekey that Cloudflare does not validate.
+
+## Verified results (current build)
+
+| URL | Sitekey | Reported | Actually |
+|---|---|---|---|
+| demo.turnstile.workers.dev | `1x00000000000000000000AA` (test) | `test_token` | dummy token only |
+| 2captcha.com/demo/cloudflare-turnstile | test | `test_token` | dummy token only |
+| **100milionseek.top/signup** | **`0x4AAAAAAF90sonhEtKz99j2` (real)** | `none` | **no token, timeout** |
+| nowsecure.nl | none | `none` | page loads |
+| producthunt.com | none | `none` | page loads |
+| dnstest.dev | none | `none` | page loads |
+| basescan.org | managed | `blocked` | cookie stored, wall still shown |
+| bscscan.com | managed | `blocked` | cookie stored, wall still shown |
+| tronscan.org | managed | `blocked` | cookie stored, wall still shown |
+| glassdoor.com | managed | `blocked` | cookie stored, wall still shown |
+| g2.com | DataDome | `blocked` | not Cloudflare at all |
+
+**100milionseek.top/signup is the only genuine test.** Real Chrome on the same box and IP
+gets a 730-char token there. Moli does not.
+
+## Root cause still open
+
+On a real sitekey the challenge iframe loads a ~660 KB program, the proof POST to
+`/cdn-cgi/challenge-platform/h/b/fo/…` goes out with an 80–85 KB answer, and the server
+**rejects it and returns a fresh ~276 KB program**. Loop, no token.
+
+On a test sitekey no proof is validated at all, so the token always appears.
+
+## Bugs found and fixed this session
+
+1. **Answer upload was dead on IPv4-only hosts.**
+   `brunhild.challenges.cloudflare.com` is **IPv6-only** (`AAAA` only, no `A` record).
+   The box has no IPv6 route, so the upload died with `Could not connect`.
+   Pinning it to the embedded IPv4 `104.18.16.146` turned the upload into `204`.
+   *Real bug, real fix — but the token still does not arrive.*
+   **Currently only a machine-local `/etc/hosts` pin, not in code (see TODO).**
+
+2. **Canvas font fingerprint was fake.**
+   Every CSS family measured identically (`322.115` for monospace, serif, Arial, all 50
+   probed faces) because the canvas backend ignored the family entirely.
+   Replaced with fontconfig resolution, the same library Chrome uses on Linux.
+   Now: monospace `268.9`, serif `305.1`, sans `297.3`, cursive `276.8`; canvas fingerprint
+   `2,730 → 4,322` bytes.
+   *Real bug, real fix — but the token still does not arrive.*
+
+3. **False-positive reporting.** The solver returned `solved: true, result: "clearance"`
+   while the page still displayed “Just a moment…”. Now reported as `blocked`, and a dummy
+   response as `test_token`. Source patch applied; **not yet compiled or tested**.
+
+## Engine patches carried in Moli 1.1.32
+
+See `MOLI_ENGINE_PATCH.md` for the exact diffs.
+
+- `MOLI_DISABLE_TRUSTED_TYPES=1` — Cloudflare's proof worker is built from a `blob:` URL.
+- Child-frame platform / Client Hints derived from the UA (Linux, not Windows).
+- WebGL vendor/renderer populated inside child frames.
+- Canvas text rasterised with `ab_glyph` + fontconfig family resolution.
+- Chrome TLS 1.2/1.3 cipher ordering and `X25519:P-256:P-384` curves.
+- `--realtime` layout by default (a lazy frame gives the widget a 0×0 box).
+
+## Known capability gaps
+
+- **hCaptcha / reCAPTCHA are read-only.** The solver detects them and reads/installs a
+  token if one already exists. It cannot solve an image grid, audio challenge or slider.
+- **TLS is not Chrome.** JA4 is `t13d1310h2_…` (13 ciphers, 10 extensions); Chrome sends
+  ~15 ciphers and ~16 extensions. libcurl/OpenSSL cannot add extensions.
+- **No real-sitekey token has ever been observed.** Until one is, treat all success
+  reporting with suspicion.

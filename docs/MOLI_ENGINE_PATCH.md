@@ -117,9 +117,25 @@ Stock `moli-canvas/src/text.rs` draws every character with `font8x8`, so a
   `FontArc`, `PxScale`, `outline_glyph`, `px_bounds`, and alpha-composite each
   coverage pixel with `composite_rgba8_over`.
 
-Measured after the patch: canvas data URL **3,658 bytes** (was 842; Chrome on
-this VM 5,406). It is now a real antialiased text fingerprint instead of a
-bitmap-font giveaway.
+The first version embedded Liberation Sans only, so the text was real and
+antialiased but **every CSS family produced identical metrics** — a probe that
+measures the same string in `monospace`, `serif` and `sans-serif` got the same
+number three times, which is itself a bot signal.
+
+The shipped version therefore resolves the family through **fontconfig**
+(`moli-canvas/src/fontconfig.rs`, `yeslogic-fontconfig-sys`), the same library
+Chrome uses on Linux, then rasterizes the file it returns. Measured on the test
+host:
+
+| family | before | after |
+|---|---|---|
+| monospace | 322.115 | 268.943 |
+| serif | 322.115 | 305.139 |
+| sans-serif | 322.115 | 297.327 |
+| cursive | 322.115 | 276.800 |
+| Arial | 322.115 | 322.115 (→ Liberation Sans, correct) |
+
+Canvas data URL went **2,730 → 4,322 bytes** (842 before any font work).
 
 Adding the dependency exposed a bindgen 0.73 + syn 3 / prettyplease 0.2
 incompatibility while building `aws-lc-sys`. The local build patched
@@ -162,23 +178,39 @@ by default for headless sessions (opt out with `MOLIPANDA_REALTIME=0`, force laz
 with `MOLIPANDA_LAZY=1`). This is what made the 2captcha Turnstile demo produce
 `XXXX.DUMMY.TOKEN.XXXX` natively in 1.4 s.
 
+## 7. `brunhild` answer host is IPv6-only
+
+`brunhild.challenges.cloudflare.com` publishes **AAAA only** — there is no `A`
+record from 1.1.1.1, 8.8.8.8 or 9.9.9.9. On an IPv4-only host the proof upload
+died instantly with `Could not connect … after 0 ms`.
+
+The AAAA address is IPv4-embedded (`2606:4700::6812:1092` → `104.18.16.146`),
+so the host is reachable over IPv4. Pinning that address makes the upload return
+`204` instead of failing.
+
+**This is currently a machine-local `/etc/hosts` entry, not code.** It must move
+into the engine resolver before it can be reproduced on a fresh host.
+
 ## Patched live results
 
-- 2captcha Turnstile demo: **token**, native Moli, ~1.4 s.
-- nowsecure.nl: real page, native, ~4 s.
-- basescan.org / bscscan.com: `cf_clearance` obtained, ~5–10 s; page may still
-  display the interstitial on this datacenter IP.
-- producthunt.com / perplexity.ai: real page.
-- tronscan.org / glassdoor.com: clearance obtained; page may stay interstitial.
-- g2.com: DataDome, not Cloudflare.
+| URL | Sitekey | Result |
+|---|---|---|
+| demo.turnstile.workers.dev | `1x00000000000000000000AA` (test) | dummy `XXXX.DUMMY.TOKEN.XXXX` |
+| 2captcha.com/demo/cloudflare-turnstile | test | dummy `XXXX.DUMMY.TOKEN.XXXX` |
+| **100milionseek.top/signup** | **real** | **no token — proof rejected** |
+| nowsecure.nl / producthunt.com / dnstest.dev | none | real page loads |
+| basescan.org / bscscan.com / tronscan.org / glassdoor.com | managed | `cf_clearance` stored, wall still shown |
+| g2.com | DataDome | not Cloudflare |
 
 ## Remaining honest limit
 
-The patched engine now runs the Cloudflare proof worker and has a coherent
-cross-frame fingerprint, and the native solver reliably collects `cf_clearance`
-on the sites in the test list. A dedicated challenge demo can still re-challenge
-every navigation, and Cloudflare may keep an interstitial on very strict sites
-because the engine's canvas text uses Moli's built-in bitmap font rather than a
-full font rasterizer. The optional headed-Chromium sidecar remains available
-(`MOLIPANDA_SIDECAR=1`) for that last case, but is **not** part of the default
-runtime.
+The patched engine runs the proof worker, keeps a coherent cross-frame
+fingerprint, and collects `cf_clearance` — but **no real sitekey has ever
+produced a token**. On a real sitekey the answer POST to `/fo/…` is rejected and
+the server returns a fresh ~276 KB challenge program, in a loop.
+
+Two real defects were fixed on the way (IPv6-only answer host, identical font
+metrics) and **neither changed the outcome**, so neither is the causal blocker.
+The next candidate is the TLS handshake: JA4 is `t13d1310h2` (13 ciphers /
+10 extensions) where Chrome sends ~15 / ~16, and libcurl+OpenSSL cannot add
+extensions.

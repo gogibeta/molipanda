@@ -206,9 +206,16 @@ MoliPanda exposes Chrome DevTools-grade observability designed specifically for 
 
 ## Automatic Cloudflare / Turnstile Solver
 
+> **Current status:** the pipeline runs end to end — page loads, the widget iframe
+> exists, the click fires, `cf_clearance` is stored — but **Cloudflare still rejects
+> the proof on real sitekeys**, so a real Turnstile / Managed challenge is **not
+> solved yet**. Every token observed so far came from a **test sitekey** that
+> Cloudflare does not validate. Read [`docs/STATUS.md`](docs/STATUS.md) for the
+> verified table before trusting any "solved" claim.
+
 MoliPanda answers challenges instead of only pausing for a human. The solver is
 **on by default**, **zero-cost on ordinary pages** (one cheap probe), **Rust-only**,
-and now runs on a **patched Moli 1.1.32 engine**. No other browser engine is
+and runs on a **patched Moli 1.1.32 engine**. No other browser engine is
 required. The legacy headed-Chromium sidecar is **off by default** and only runs
 when `MOLIPANDA_SIDECAR=1` is set explicitly.
 
@@ -229,14 +236,18 @@ What the engine patch fixes (these were the real blockers behind the endless
   `UNMASKED_RENDERER_WEBGL` in child frames. The patched engine returns the real
   Linux SwiftShader strings by default.
 - **Real canvas text.** Stock Moli draws `canvas.fillText` with an 8×8 bitmap
-  font. The patched engine embeds Liberation Sans and rasterizes real glyphs
-  with `ab_glyph`/antialiasing (canvas fingerprint 842 → 3,658 bytes).
+  font and ignores the CSS family, so every family measured the same width.
+  The patched engine rasterizes real glyphs with `ab_glyph` and resolves the
+  family through **fontconfig** (the same library Chrome uses on Linux).
+  Measured: monospace 268.9 / serif 305.1 / sans-serif 297.3 / cursive 276.8
+  (all previously 322.115), canvas fingerprint 2,730 → 4,322 bytes.
 - **Chrome-like TLS/HTTP2 ordering.** Chrome's TLS 1.2/1.3 cipher order and
   `X25519:P-256:P-384` curves are set on libcurl (disable with `MOLI_CHROME_TLS=0`).
 - **Realtime layout.** `--lazy` gives Cloudflare's shadow-DOM iframe a 0×0 box,
   so Turnstile never emits a token. MoliPanda uses `--realtime` by default now
-  (`MOLIPANDA_REALTIME=0` opts out). This is what made the 2captcha widget produce
-  `XXXX.DUMMY.TOKEN.XXXX` natively in ~1.4 s.
+  (`MOLIPANDA_REALTIME=0` opts out). This is what lets the 2captcha demo widget
+  emit its dummy `XXXX.DUMMY.TOKEN.XXXX` in ~1.4 s — a **test sitekey**, so it
+  proves the pipeline, not a production solve.
 
 The solver itself is `src/solver.rs`: it enumerates frames with
 `Page.getFrameTree`, pierces **closed shadow roots** with
@@ -259,7 +270,7 @@ molipanda --no-auto-solve fetch https://basescan.org --dump title
 ```
 
 The engine source and exact patch are documented in
-[`MOLI_ENGINE_PATCH.md`](MOLI_ENGINE_PATCH.md). Rebuild it with `cargo build
+[`docs/MOLI_ENGINE_PATCH.md`](docs/MOLI_ENGINE_PATCH.md). Rebuild it with `cargo build
 --release -p moli` and install the produced `moli` next to `molipanda`.
 
 Optional legacy fallback (not used by default): set `MOLIPANDA_SIDECAR=1` to let

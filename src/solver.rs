@@ -71,7 +71,7 @@ pub fn auto_solve_enabled() -> bool {
 #[derive(Debug, Clone, Serialize)]
 pub struct SolveResult {
     pub solved: bool,
-    pub result: String, // token | clearance | none
+    pub result: String, // token | test_token | clearance | blocked | none
     pub captcha: String,
     pub token: Option<String>,
     pub clearance: Option<String>,
@@ -589,7 +589,31 @@ async fn navigate_raw(browser: &BrowserController, url: &str) {
     }
 }
 
+// Apply the same conservative reporting rules to every exit, including fallbacks.
+// This only downgrades a claim of success; it never schedules another attempt.
+fn finalize_report(mut report: SolveResult) -> SolveResult {
+    if !report.solved {
+        return report;
+    }
+    if report.challenge {
+        report.solved = false;
+        report.result = "blocked".into();
+        report.error = Some("Verification is still displayed; manual review required".into());
+    } else if report.token.as_deref() == Some("XXXX.DUMMY.TOKEN.XXXX") {
+        report.solved = false;
+        report.result = "test_token".into();
+        report.error = Some("Test response only; production verification not established".into());
+    } else if report.result == "none" {
+        report.solved = false;
+    }
+    report
+}
+
 pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> SolveResult {
+    finalize_report(collect_result(browser, opts).await)
+}
+
+async fn collect_result(browser: &BrowserController, opts: &SolveOptions) -> SolveResult {
     let started = Instant::now();
     let mut clicks = 0u32;
     let mut last_error: Option<String> = None;
@@ -662,7 +686,7 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
         if !p.detected && !p.challenge && inactive_samples >= 2 {
             return SolveResult {
                 solved: true,
-                result: if p.clearance.is_some() { "clearance".to_string() } else { "none".to_string() },
+                result: if challenge_seen && p.clearance.is_some() { "clearance".to_string() } else { "none".to_string() },
                 captcha: if p.kind.is_empty() { "cloudflare".to_string() } else { p.kind.clone() },
                 token: None,
                 clearance: p.clearance,
@@ -676,9 +700,7 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
             };
         }
 
-        // cf_clearance is the actual credential for a Managed Challenge.
-        // Cloudflare normally auto-redirects; if it does not, re-navigate once,
-        // then report clearance even on a demo page that challenges every visit.
+        // A cookie can coexist with a visible interstitial.
         if p.clearance.is_some() && challenge_seen {
             let now = Instant::now();
             let since = *clearance_at.get_or_insert(now);
@@ -707,7 +729,7 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
                     duration_ms: started.elapsed().as_millis(),
                     url: p.url,
                     title: p.title,
-                    error: if still { Some("cf_clearance obtained; demo page re-challenges every visit".to_string()) } else { None },
+                    error: None,
                 };
             }
         } else if p.clearance.is_none() {
@@ -867,4 +889,59 @@ pub async fn solve_if_needed(browser: &BrowserController, opts: &SolveOptions) -
         return None;
     }
     Some(solve_current(browser, opts).await)
+}
+
+#[cfg(test)]
+mod reporting_tests {
+    use super::*;
+
+    fn observation(result: &str) -> SolveResult {
+        SolveResult {
+            solved: true,
+            result: result.into(),
+            captcha: String::new(),
+            token: None,
+            clearance: None,
+            challenge: false,
+            kind: String::new(),
+            clicks: 0,
+            duration_ms: 0,
+            url: "https://example.invalid/".into(),
+            title: String::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn visible_interstitial_overrides_cookie_success() {
+        let mut report = observation("clearance");
+        report.challenge = true;
+        report.title = "Just a moment...".into();
+        report.clearance = Some("fixture".into());
+        let json = serde_json::to_value(finalize_report(report)).unwrap();
+        assert_eq!(json["solved"], false);
+        assert_eq!(json["result"], "blocked");
+        assert_eq!(json["challenge"], true);
+        assert!(json["error"].is_string());
+    }
+
+    #[test]
+    fn dummy_response_is_only_a_test_result() {
+        let mut report = observation("token");
+        report.token = Some("XXXX.DUMMY.TOKEN.XXXX".into());
+        let report = finalize_report(report);
+        assert!(!report.solved);
+        assert_eq!(report.result, "test_token");
+    }
+
+    #[test]
+    fn ordinary_page_and_timeout_are_distinct_non_successes() {
+        let ordinary = finalize_report(observation("none"));
+        assert!(!ordinary.solved && ordinary.error.is_none());
+        let mut timeout = observation("none");
+        timeout.solved = false;
+        timeout.challenge = true;
+        timeout.error = Some("timeout".into());
+        assert_eq!(finalize_report(timeout).error.as_deref(), Some("timeout"));
+    }
 }

@@ -34,23 +34,28 @@ three fixes are recorded in `MOLI_ENGINE_PATCH.md`.
 
 ## Live tests (patched native engine)
 
+Current truth lives in [`STATUS.md`](STATUS.md). The table below records what a command
+actually printed, not what was hoped for.
+
 | URL | Result |
 | :--- | :--- |
-| nowsecure.nl | real page, native, ~4 s |
-| 2captcha.com/demo/cloudflare-turnstile | **token `XXXX.DUMMY.TOKEN.XXXX`**, native Moli, ~1.4 s |
-| basescan.org | `cf_clearance` obtained, ~5 s |
-| bscscan.com | `cf_clearance` obtained |
-| tronscan.org | `cf_clearance` obtained, page may still show interstitial |
-| producthunt.com / perplexity.ai | real page, native, ~1.5 s |
-| glassdoor.com | `cf_clearance` obtained |
-| scrapingcourse.com/cloudflare-challenge | `cf_clearance` obtained; dedicated demo re-challenges every visit |
+| demo.turnstile.workers.dev | dummy `XXXX.DUMMY.TOKEN.XXXX` (**test sitekey**) |
+| 2captcha.com/demo/cloudflare-turnstile | dummy `XXXX.DUMMY.TOKEN.XXXX` (**test sitekey**) |
+| **100milionseek.top/signup** | **no token** (real sitekey `0x4AAAAAAF90sonhEtKz99j2`) |
+| nowsecure.nl / producthunt.com / dnstest.dev | real page, no challenge needed |
+| basescan.org / bscscan.com / tronscan.org / glassdoor.com | `cf_clearance` stored, **wall still shown** |
 | g2.com | DataDome (not Cloudflare) |
 
-The remaining visible limit is presentation, not token collection: Moli's canvas
-text uses an internal bitmap font, so a strict challenge can keep the
-interstitial even after a valid `cf_clearance` is stored. The optional headed
-Chromium sidecar (`MOLIPANDA_SIDECAR=1`) is off by default and exists only for
-that last case; the default install never starts it.
+The dummy token is issued without validating any proof, so it proves the pipeline
+runs — not that a challenge was solved.
+
+On a real sitekey the proof POST to `/cdn-cgi/challenge-platform/h/b/fo/…` is
+rejected and Cloudflare returns a fresh ~276 KB program. No real-sitekey token has
+ever been observed. Real Chrome on the same host and IP gets a 730-char token,
+which is why this is treated as an engine gap rather than an IP reputation issue.
+
+Fixed along the way but **not** causal: `brunhild` is IPv6-only (upload was dead
+on IPv4-only hosts) and every canvas font family measured identically.
 
 ## Reproduce
 
