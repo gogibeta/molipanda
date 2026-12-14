@@ -25,6 +25,13 @@ token. Until this command returns a real token, nothing is solved.
       `performance.memory`, `chrome.runtime`, plugin/mime arrays. Anything identical between
       two different families/engines is a tell.
 
+## P0.5 — record a fresh cfsolve profile (highest value right now)
+
+- [ ] Capture with `capture-proxy` from a real browser, then
+      `build_profile <capture.json> > answers.json` beside a device profile.
+- [ ] Verify standalone:
+      `challenge --page <url> /tmp/s --solve --fingerprint <profile>` returns a token.
+- [ ] Then `MOLIPANDA_CFSOLVE=1 molipanda solve <url> --json` must return `result: token`.
 ## P1 — make the reporting trustworthy
 
 - [ ] Compile and run the `finalize_report` patch: `cargo check`, then

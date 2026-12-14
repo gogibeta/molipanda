@@ -1,5 +1,6 @@
 mod agent;
 mod cdp;
+mod cfsolve;
 mod decision;
 mod headed_ui;
 mod llm;

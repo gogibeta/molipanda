@@ -611,11 +611,31 @@ fn finalize_report(mut report: SolveResult, wall: bool) -> SolveResult {
 }
 
 pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> SolveResult {
-    let report = collect_result(browser, opts).await;
+    let mut report = collect_result(browser, opts).await;
     // Re-read the live page instead of trusting a flag sampled earlier: a cookie
     // is not access, and a widget that merely stays on the page (nowsecure.nl)
     // must not be mistaken for an unsolved wall.
-    let wall = is_interstitial_wall(&probe(browser).await);
+    let live = probe(browser).await;
+    let wall = is_interstitial_wall(&live);
+
+    // Last chance: an out-of-process pure-Rust solver. It never runs on ordinary
+    // pages, never replaces the native attempt, and only rescues one that failed.
+    if !report.solved && crate::cfsolve::enabled() {
+        let target = if live.url.is_empty() { report.url.clone() } else { live.url.clone() };
+        if !target.is_empty() {
+            let sitekey = live.sitekey.clone();
+            report = crate::cfsolve::attempt(
+                browser,
+                &target,
+                sitekey.as_deref(),
+                opts.timeout,
+                report,
+            )
+            .await;
+        }
+    }
+
+    let wall = wall && !report.solved;
     finalize_report(report, wall)
 }
 

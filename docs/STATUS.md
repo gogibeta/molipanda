@@ -73,6 +73,50 @@ See `MOLI_ENGINE_PATCH.md` for the exact diffs.
 - Chrome TLS 1.2/1.3 cipher ordering and `X25519:P-256:P-384` curves.
 - `--realtime` layout by default (a lazy frame gives the widget a 0×0 box).
 
+## cfsolve (pure-Rust solver) — evaluated 2026-12-14
+
+`cfsolve` is an MIT-licensed Rust solver that needs **no browser**: it deobfuscates
+Cloudflare's program, replays a recorded browser profile over an impersonated
+BoringSSL handshake, and returns a token or `cf_clearance` in 5-7 s.
+
+Built from the `turnstile-kit` zip (BoringSSL + patched `wreq`), it got much further
+than Moli ever has:
+
+- fetched the page and deobfuscated 628 KB of challenge JS
+- built a 47-field payload; the POST returned **HTTP 200** (2.1 MB response)
+- recovered 38-40 ordered probes, **37-40 with native collectors**
+
+Then it stopped on one probe:
+
+```
+Error: answering probe 20 (stack)
+  no stored answer for probe 20 (stack); its strongest candidate is reference probe 28 (0.50)
+Error: answering probe 33 (unknown)
+  probe 33 matches no known collector
+```
+
+The probe numbers change every run, and the bundled `safari-26-ios` profile was
+recorded against an **older challenge build**, so its stored answers no longer
+align. The Cloudflare *test* sitekey fails the same way, which proves this is not
+an IP or real-sitekey problem — it is a **stale profile**.
+
+**Conclusion:** the solving approach works and is pure Rust. To use it, record a
+fresh profile against the current build (`capture-proxy` + `build_profile`; one
+real browser as a recording oracle, never as a runtime).
+
+MoliPanda now has an optional backend for it: `MOLIPANDA_CFSOLVE=1` plus
+`MOLIPANDA_CFSOLVE_BIN` / `MOLIPANDA_CFSOLVE_PROFILE`. It runs only after the
+native attempt fails, injects the token into the live page, and appends its own
+reason to the error when it cannot help. Off by default, zero build-time
+dependency (it drives the external binary).
+
+Verified end-to-end on 100milionseek:
+
+```
+solved=false result=none
+err="challenge did not clear before timeout;
+     cfsolve: cfsolve produced no result: probe 19 matches no known collector"
+```
 ## Known capability gaps
 
 - **hCaptcha / reCAPTCHA are read-only.** The solver detects them and reads/installs a
