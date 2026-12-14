@@ -56,7 +56,10 @@ jobs:
           mkdir -p pkg/cfsolve
           cp target/release/challenge* pkg/cfsolve/
           cp -r profiles pkg/cfsolve/
-          tar -czf "$GITHUB_WORKSPACE/${{ matrix.asset }}" -C pkg cfsolve
+          # Windows tar treats a drive-letter path as host:path; keep the archive name relative.
+          pkg="$PWD/pkg"
+          cd "$GITHUB_WORKSPACE"
+          tar -czf "${{ matrix.asset }}" -C "$pkg" cfsolve
 
       - name: Upload asset
         shell: bash
