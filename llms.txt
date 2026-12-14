@@ -25,7 +25,7 @@
 5. **Persist logins with `-P <dir>`**: Cookies auto-load on start and auto-flush on `SIGINT`/`SIGTERM`.
 6. **Record & replay repetitive flows**: Save with `/save flow.ms.json` (or Headed UI **Save Script**) and run `molipanda run flow.ms.json` with 0 tokens.
 
-## MCP Tools (30 total, ~1,459 discovery tokens)
+## MCP Tools (35 total, ~1,459 discovery tokens)
 - Navigation: `goto`, `back`, `forward`, `reload`, `wait`
 - Tabs: `list_tabs`, `new_tab`, `switch_tab`, `close_tab`
 - Fast Extraction: `fast_page_data`, `extract_tree`, `extract_markdown`, `extract_text`, `eval`, `screenshot`, `detect_challenge`
@@ -38,10 +38,16 @@
 - Client -> Server: `info`, `tabs`, `frame`, `goto`, `back`, `forward`, `reload`, `new_tab`, `switch_tab`, `close_tab`, `click_xy`, `wheel`, `key`, `prompt` (`{type:"prompt", text:"..."}`), `stop_agent`, `save_script` (`{type:"save_script", path:"..."}`), `cookies`, `tree`.
 - Server -> Client: `info`, `frame`, `tabs`, `status`, `cookies`, `tree`, `agent_event` (`kind: step|done|handoff|stopped|error`, `step`, `engine`, `action`, `confidence`, `detail`).
 
-## Low-Token AI Agent Architecture (v0.3.0)
+## Low-Token AI Agent Architecture (v0.4.0)
 - **Headless + Headed Dual Mode**: Default headless (15.4 MB idle RAM, 41 ms cold start) or `--headed` live interactive UI with inline AI prompt box, manual mouse/keyboard control, and runtime `/headed` / `/headless` switching.
 - **85%+ Pruned Shadow DOM & Same-Origin Iframe Tree**: Pierces open Shadow DOMs and same-origin iframes into compact numbered `[@id]` refs.
 - **DOM Delta Diffing**: On repeat steps on the same URL, sends only changed/new interactive elements to cut repeat-step token consumption.
 - **Native `isTrusted: true` CDP Clicks**: Dispatches native `Input.dispatchMouseEvent` (`mouseMoved` -> `mousePressed` -> `mouseReleased`) at element center coordinates (with automatic JS fallback).
 - **System-1 + System-2 Hybrid Routing**: Drex (`drex-max-v2`/`drex-latest`), TypeSafe Jev (`jev-1.14`), Lexmount WebJev (`WebJev-35B-A3B`), or OpenRouter Decisions (`openrouter-drex`/`openrouter-jev`) handle fast single-pass decisions (~171 ms, zero output tokens); low-confidence steps automatically escalate to a configured System-2 LLM or pause for human takeover in the Headed UI.
 - **Works Without Any AI Keys Too**: Full CLI (`fetch`, `run`, `doctor`), `--no-llm` REPL, Headed UI manual browsing, and 30-tool MCP server work out of the box with zero API keys.
+
+## Built-In DevTools & Structured Scraping (v0.4.0)
+- **DevTools Console (`console_logs` / `/console` / Headed UI Console drawer)**: Captures `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`, and `Log.entryAdded` in a bounded 200-entry ring buffer.
+- **DevTools Network (`network_log`, `network_body` / `/network` / Headed UI Network drawer)**: Captures HTTP method, status, MIME type, URL, failures, and extracts XHR/fetch/GraphQL JSON response bodies directly via `Network.getResponseBody`.
+- **Performance Metrics (`performance_metrics` / `/perf`)**: Reports DCL, Load, FP, FCP, DOM node count, resource count, and JS heap in one call.
+- **Fast Structured Scraper (`scrape_structured`)**: Extracts clean JSON arrays using `item_selector` + field map (`css_selector` or `css_selector@attr`) in a single CDP roundtrip.

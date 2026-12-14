@@ -3,7 +3,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -75,6 +75,25 @@ fn default_path() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsoleEntry {
+    pub level: String,
+    pub source: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkEntry {
+    pub request_id: String,
+    pub method: String,
+    pub url: String,
+    pub resource_type: String,
+    pub status: u16,
+    pub mime_type: String,
+    pub failed: bool,
+    pub error_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CdpEvent {
     pub method: String,
     pub params: Value,
@@ -85,6 +104,8 @@ pub struct CdpSession {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     next_id: AtomicU64,
     events_tx: broadcast::Sender<CdpEvent>,
+    pub console_buf: Arc<Mutex<VecDeque<ConsoleEntry>>>,
+    pub network_buf: Arc<Mutex<VecDeque<NetworkEntry>>>,
     pub target_id: String,
     _reader_handle: tokio::task::JoinHandle<()>,
     _writer_handle: tokio::task::JoinHandle<()>,
@@ -110,8 +131,15 @@ impl CdpSession {
             }
         });
 
+        let console_buf: Arc<Mutex<VecDeque<ConsoleEntry>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(200)));
+        let network_buf: Arc<Mutex<VecDeque<NetworkEntry>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(300)));
+
         let pending_clone = pending.clone();
         let events_clone = events_tx.clone();
+        let console_clone = console_buf.clone();
+        let network_clone = network_buf.clone();
         let reader_handle = tokio::spawn(async move {
             while let Some(Ok(msg)) = read.next().await {
                 if let Message::Text(text) = msg {
@@ -128,6 +156,105 @@ impl CdpSession {
                             }
                         } else if let Some(method) = val.get("method").and_then(|v| v.as_str()) {
                             let params = val.get("params").cloned().unwrap_or(json!({}));
+                            match method {
+                                "Runtime.consoleAPICalled" => {
+                                    let level = params.get("type").and_then(|v| v.as_str()).unwrap_or("log").to_string();
+                                    let text = params
+                                        .get("args")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .map(|a| {
+                                                    a.get("value")
+                                                        .map(|v| match v {
+                                                            Value::String(s) => s.clone(),
+                                                            other => other.to_string(),
+                                                        })
+                                                        .or_else(|| a.get("description").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                                                        .unwrap_or_default()
+                                                })
+                                                .filter(|s| !s.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                        })
+                                        .unwrap_or_default();
+                                    let mut cb = console_clone.lock().await;
+                                    if cb.len() >= 200 { cb.pop_front(); }
+                                    cb.push_back(ConsoleEntry {
+                                        level,
+                                        source: "console".to_string(),
+                                        text: text.chars().take(500).collect(),
+                                    });
+                                }
+                                "Runtime.exceptionThrown" => {
+                                    let details = &params["exceptionDetails"];
+                                    let desc = details["exception"]["description"]
+                                        .as_str()
+                                        .or_else(|| details["text"].as_str())
+                                        .unwrap_or("Uncaught exception");
+                                    let mut cb = console_clone.lock().await;
+                                    if cb.len() >= 200 { cb.pop_front(); }
+                                    cb.push_back(ConsoleEntry {
+                                        level: "error".to_string(),
+                                        source: "exception".to_string(),
+                                        text: desc.chars().take(500).collect(),
+                                    });
+                                }
+                                "Log.entryAdded" => {
+                                    let entry = &params["entry"];
+                                    let level = entry["level"].as_str().unwrap_or("info").to_string();
+                                    let text = entry["text"].as_str().unwrap_or("").to_string();
+                                    if !text.is_empty() {
+                                        let mut cb = console_clone.lock().await;
+                                        if cb.len() >= 200 { cb.pop_front(); }
+                                        cb.push_back(ConsoleEntry {
+                                            level,
+                                            source: "log".to_string(),
+                                            text: text.chars().take(500).collect(),
+                                        });
+                                    }
+                                }
+                                "Network.requestWillBeSent" => {
+                                    let rid = params["requestId"].as_str().unwrap_or("").to_string();
+                                    let req = &params["request"];
+                                    let url = req["url"].as_str().unwrap_or("").to_string();
+                                    if !rid.is_empty() && !url.starts_with("data:") {
+                                        let mut nb = network_clone.lock().await;
+                                        if nb.len() >= 300 { nb.pop_front(); }
+                                        nb.push_back(NetworkEntry {
+                                            request_id: rid,
+                                            method: req["method"].as_str().unwrap_or("GET").to_string(),
+                                            url: url.chars().take(300).collect(),
+                                            resource_type: params["type"].as_str().unwrap_or("Other").to_string(),
+                                            status: 0,
+                                            mime_type: String::new(),
+                                            failed: false,
+                                            error_text: String::new(),
+                                        });
+                                    }
+                                }
+                                "Network.responseReceived" => {
+                                    let rid = params["requestId"].as_str().unwrap_or("");
+                                    let resp = &params["response"];
+                                    let status = resp["status"].as_u64().unwrap_or(0) as u16;
+                                    let mime = resp["mimeType"].as_str().unwrap_or("").to_string();
+                                    let mut nb = network_clone.lock().await;
+                                    if let Some(entry) = nb.iter_mut().rev().find(|e| e.request_id == rid) {
+                                        entry.status = status;
+                                        entry.mime_type = mime;
+                                    }
+                                }
+                                "Network.loadingFailed" => {
+                                    let rid = params["requestId"].as_str().unwrap_or("");
+                                    let err_txt = params["errorText"].as_str().unwrap_or("failed").to_string();
+                                    let mut nb = network_clone.lock().await;
+                                    if let Some(entry) = nb.iter_mut().rev().find(|e| e.request_id == rid) {
+                                        entry.failed = true;
+                                        entry.error_text = err_txt;
+                                    }
+                                }
+                                _ => {}
+                            }
                             let _ = events_clone.send(CdpEvent {
                                 method: method.to_string(),
                                 params,
@@ -148,14 +275,17 @@ impl CdpSession {
             pending,
             next_id: AtomicU64::new(1),
             events_tx,
+            console_buf,
+            network_buf,
             target_id,
             _reader_handle: reader_handle,
             _writer_handle: writer_handle,
         };
 
-        // Enable core CDP domains (ignore errors if a domain isn't strictly required)
+        // Enable core CDP domains including DevTools Console, Log, and Network
         let _ = session.send("Page.enable", json!({})).await;
         let _ = session.send("Runtime.enable", json!({})).await;
+        let _ = session.send("Log.enable", json!({})).await;
         let _ = session.send("Network.enable", json!({})).await;
 
         Ok(session)
@@ -979,6 +1109,203 @@ impl BrowserController {
                 interactive_tree: items.join('\n')
             }};
         }})()"#, cap = cap);
+        self.eval(&js).await
+    }
+
+    pub async fn console_logs(&self, level_filter: Option<&str>, limit: usize) -> Result<Vec<ConsoleEntry>> {
+        let session = self.active_session().await?;
+        let buf = session.console_buf.lock().await;
+        let filt = level_filter.map(|s| s.to_lowercase());
+        let mut out: Vec<ConsoleEntry> = buf
+            .iter()
+            .filter(|e| match filt.as_deref() {
+                None | Some("all") | Some("") => true,
+                Some(f) => e.level.to_lowercase() == f,
+            })
+            .cloned()
+            .collect();
+        if out.len() > limit {
+            out = out.split_off(out.len() - limit);
+        }
+        Ok(out)
+    }
+
+    pub async fn network_log(&self, url_or_type_filter: Option<&str>, limit: usize) -> Result<Vec<NetworkEntry>> {
+        let session = self.active_session().await?;
+        let mut combined: Vec<NetworkEntry> = session.network_buf.lock().await.iter().cloned().collect();
+        // Merge invisible Symbol-keyed fetch/XHR observer + PerformanceResourceTiming entries
+        if let Ok(val) = self.eval(r#"(() => {
+            const out = [];
+            const seen = new Set();
+            const sym = window[Symbol.for('__mp_net')];
+            if (Array.isArray(sym)) {
+                for (const e of sym) {
+                    const absUrl = (() => { try { return new URL(e.url, location.href).href; } catch (_) { return e.url; } })();
+                    seen.add(absUrl);
+                    out.push({
+                        request_id: String(e.request_id || ''),
+                        method: String(e.method || 'GET'),
+                        url: absUrl.slice(0, 300),
+                        resource_type: String(e.resource_type || 'Fetch'),
+                        status: Number(e.status || 0),
+                        mime_type: String(e.mime_type || ''),
+                        failed: Boolean(e.failed),
+                        error_text: String(e.error_text || '')
+                    });
+                }
+            }
+            if (performance && performance.getEntriesByType) {
+                let idx = 1;
+                for (const r of performance.getEntriesByType('resource')) {
+                    const u = String(r.name || '');
+                    if (!u || seen.has(u) || u.startsWith('data:')) continue;
+                    out.push({
+                        request_id: 'res_' + (idx++),
+                        method: 'GET',
+                        url: u.slice(0, 300),
+                        resource_type: String(r.initiatorType || 'resource'),
+                        status: Number(r.responseStatus || 200),
+                        mime_type: '',
+                        failed: false,
+                        error_text: ''
+                    });
+                }
+            }
+            return out;
+        })()"#).await {
+            if let Ok(extra) = serde_json::from_value::<Vec<NetworkEntry>>(val) {
+                combined.extend(extra);
+            }
+        }
+        let filt = url_or_type_filter.map(|s| s.to_lowercase());
+        let mut out: Vec<NetworkEntry> = combined
+            .into_iter()
+            .filter(|e| match filt.as_deref() {
+                None | Some("") => true,
+                Some(f) => {
+                    e.url.to_lowercase().contains(f)
+                        || e.resource_type.to_lowercase().contains(f)
+                        || e.mime_type.to_lowercase().contains(f)
+                        || e.status.to_string() == f
+                }
+            })
+            .collect();
+        if out.len() > limit {
+            out = out.split_off(out.len() - limit);
+        }
+        Ok(out)
+    }
+
+    pub async fn network_body(&self, request_id: &str, max_chars: usize) -> Result<Value> {
+        let cap = max_chars.clamp(256, 64000);
+        // Check Symbol-keyed fetch/XHR buffer first for mp_* request IDs
+        if request_id.starts_with("mp_") {
+            let rid_json = serde_json::to_string(request_id)?;
+            let js = format!(
+                r#"(() => {{
+                    const sym = window[Symbol.for('__mp_net')];
+                    if (!Array.isArray(sym)) return null;
+                    const found = sym.find(e => e.request_id === {rid});
+                    return found ? String(found.body || '') : null;
+                }})()"#,
+                rid = rid_json
+            );
+            if let Ok(Value::String(body)) = self.eval(&js).await {
+                let truncated = body.len() > cap;
+                return Ok(json!({
+                    "request_id": request_id,
+                    "base64Encoded": false,
+                    "total_len": body.len(),
+                    "truncated": truncated,
+                    "body": body.chars().take(cap).collect::<String>()
+                }));
+            }
+        }
+        let session = self.active_session().await?;
+        let res = session
+            .send("Network.getResponseBody", json!({ "requestId": request_id }))
+            .await?;
+        let body = res.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        let is_b64 = res.get("base64Encoded").and_then(|v| v.as_bool()).unwrap_or(false);
+        let truncated = body.len() > cap;
+        Ok(json!({
+            "request_id": request_id,
+            "base64Encoded": is_b64,
+            "total_len": body.len(),
+            "truncated": truncated,
+            "body": body.chars().take(cap).collect::<String>()
+        }))
+    }
+
+    pub async fn clear_devtools(&self) -> Result<()> {
+        let session = self.active_session().await?;
+        session.console_buf.lock().await.clear();
+        session.network_buf.lock().await.clear();
+        Ok(())
+    }
+
+    pub async fn performance_metrics(&self) -> Result<Value> {
+        let js = r#"(() => {
+            const nav = performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+            const paints = performance.getEntriesByType ? performance.getEntriesByType('paint') : [];
+            const fcp = paints.find(p => p.name === 'first-contentful-paint');
+            const fp = paints.find(p => p.name === 'first-paint');
+            const resources = performance.getEntriesByType ? performance.getEntriesByType('resource').length : 0;
+            const mem = performance.memory ? {
+                used_js_heap_mb: Math.round(performance.memory.usedJSHeapSize / 1048576 * 10) / 10,
+                total_js_heap_mb: Math.round(performance.memory.totalJSHeapSize / 1048576 * 10) / 10
+            } : null;
+            return {
+                url: location.href,
+                title: document.title || '',
+                dom_nodes: document.querySelectorAll('*').length,
+                resources_count: resources,
+                dcl_ms: nav ? Math.round(nav.domContentLoadedEventEnd) : null,
+                load_ms: nav ? Math.round(nav.loadEventEnd) : null,
+                fp_ms: fp ? Math.round(fp.startTime) : null,
+                fcp_ms: fcp ? Math.round(fcp.startTime) : null,
+                memory: mem
+            };
+        })()"#;
+        self.eval(js).await
+    }
+
+    pub async fn scrape_structured(
+        &self,
+        item_selector: &str,
+        fields: &serde_json::Map<String, Value>,
+        limit: usize,
+    ) -> Result<Value> {
+        let item_sel_json = serde_json::to_string(item_selector)?;
+        let fields_json = serde_json::to_string(fields)?;
+        let cap = limit.clamp(1, 200);
+        let js = format!(
+            r#"(() => {{
+                const itemSel = {item_sel};
+                const fields = {fields};
+                const nodes = Array.from(document.querySelectorAll(itemSel)).slice(0, {cap});
+                const items = nodes.map(node => {{
+                    const row = {{}};
+                    for (const [k, rawSpec] of Object.entries(fields)) {{
+                        const spec = String(rawSpec || '');
+                        const [sel, attr] = spec.split('@');
+                        const target = sel.trim() ? node.querySelector(sel.trim()) : node;
+                        if (!target) {{
+                            row[k] = null;
+                        }} else if (attr && attr.trim()) {{
+                            row[k] = target.getAttribute(attr.trim());
+                        }} else {{
+                            row[k] = (target.innerText || target.textContent || '').replace(/\s+/g, ' ').trim();
+                        }}
+                    }}
+                    return row;
+                }});
+                return {{ url: location.href, count: items.length, items }};
+            }})()"#,
+            item_sel = item_sel_json,
+            fields = fields_json,
+            cap = cap
+        );
         self.eval(&js).await
     }
 

@@ -159,6 +159,24 @@ impl AgentSession {
             )
             .to_string()),
             "/engine" => Ok(format!("Active engine: {}", self.active_engine_label())),
+            "/console" => {
+                let filt = if rest.is_empty() { None } else { Some(rest) };
+                let logs = self.browser.console_logs(filt, 40).await?;
+                Ok(serde_json::to_string_pretty(&logs)?)
+            }
+            "/network" => {
+                let filt = if rest.is_empty() { None } else { Some(rest) };
+                let reqs = self.browser.network_log(filt, 40).await?;
+                Ok(serde_json::to_string_pretty(&reqs)?)
+            }
+            "/perf" => {
+                let perf = self.browser.performance_metrics().await?;
+                Ok(serde_json::to_string_pretty(&perf)?)
+            }
+            "/challenge" => {
+                let ch = self.browser.detect_challenge().await?;
+                Ok(serde_json::to_string_pretty(&ch)?)
+            }
             "/goto" => {
                 if rest.is_empty() {
                     return Err(anyhow!("Usage: /goto <url>"));

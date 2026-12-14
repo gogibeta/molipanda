@@ -72,6 +72,8 @@ const HEADED_UI_HTML: &str = r##"<!DOCTYPE html>
     <button id="modeBtn" class="active-toggle" onclick="toggleStream()">Headed: ON</button>
     <button onclick="toggleDrawer('cookies')">Cookies</button>
     <button onclick="toggleDrawer('tree')">AI Tree</button>
+    <button onclick="openConsole()" title="DevTools Console & JS Errors">Console</button>
+    <button onclick="openNetwork()" title="DevTools Network Requests">Network</button>
     <button onclick="saveScript()" title="Save recorded actions to MoliScript">Save Script</button>
   </div>
   <div class="main">
@@ -153,6 +155,12 @@ function connect() {
     } else if (msg.type === 'tree') {
       document.getElementById('drawerTitle').textContent = 'AI Interactive Tree';
       document.getElementById('drawerBody').textContent = msg.tree || '';
+    } else if (msg.type === 'console') {
+      document.getElementById('drawerTitle').textContent = `DevTools Console (${(msg.logs||[]).length})`;
+      document.getElementById('drawerBody').textContent = JSON.stringify(msg.logs || [], null, 2);
+    } else if (msg.type === 'network') {
+      document.getElementById('drawerTitle').textContent = `DevTools Network (${(msg.requests||[]).length})`;
+      document.getElementById('drawerBody').textContent = JSON.stringify(msg.requests || [], null, 2);
     } else if (msg.type === 'status') {
       statusEl.textContent = msg.text;
     } else if (msg.type === 'agent_event') {
@@ -219,6 +227,8 @@ function toggleDrawer(kind) {
   document.getElementById('drawer').classList.add('open');
   send({type: kind});
 }
+function openConsole() { document.getElementById('drawer').classList.add('open'); send({type:'console'}); }
+function openNetwork() { document.getElementById('drawer').classList.add('open'); send({type:'network'}); }
 function closeDrawer() { document.getElementById('drawer').classList.remove('open'); }
 
 function toViewportCoords(e) {
@@ -539,6 +549,16 @@ async fn handle_live_socket(socket: WebSocket, session: Arc<AgentSession>) {
                             json!({ "type": "status", "text": "Headless mode (live-view paused)" })
                                 .to_string(),
                         );
+                    }
+                    "console" => {
+                        if let Ok(logs) = browser.console_logs(None, 80).await {
+                            let _ = out_tx.send(json!({ "type": "console", "logs": logs }).to_string());
+                        }
+                    }
+                    "network" => {
+                        if let Ok(reqs) = browser.network_log(None, 80).await {
+                            let _ = out_tx.send(json!({ "type": "network", "requests": reqs }).to_string());
+                        }
                     }
                     "cookies" => {
                         let cookies = browser.get_cookies().await.unwrap_or_default();

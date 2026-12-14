@@ -73,6 +73,46 @@ impl McpServer {
             tool_def("decide", "Ask configured Drex/Jev/WebJev System-1 decision model typed questions about current page or custom state", json!({"questions": {"type": "object"}, "state": {"type": "string"}, "with_screenshot": {"type": "boolean"}}), &["questions"]),
             tool_def("headed_info", "Get the interactive headed live-view URL and active AI engine", json!({}), &[]),
             tool_def(
+                "console_logs",
+                "Read captured DevTools console messages and uncaught JS exceptions (filter by level: all|error|warning|log)",
+                json!({ "level": { "type": "string" }, "limit": { "type": "integer" } }),
+                &[],
+            ),
+            tool_def(
+                "network_log",
+                "Inspect captured DevTools network requests (method, status, mimeType, URL, request_id; optional filter)",
+                json!({ "filter": { "type": "string" }, "limit": { "type": "integer" } }),
+                &[],
+            ),
+            tool_def(
+                "network_body",
+                "Read bounded response body (e.g. XHR/fetch/GraphQL JSON) for a captured network request_id",
+                json!({ "request_id": { "type": "string" }, "max_chars": { "type": "integer" } }),
+                &["request_id"],
+            ),
+            tool_def(
+                "clear_devtools",
+                "Clear captured DevTools console and network buffers",
+                json!({}),
+                &[],
+            ),
+            tool_def(
+                "performance_metrics",
+                "Get browser navigation timing (DCL, Load, FP, FCP), DOM node count, resource count, and JS heap",
+                json!({}),
+                &[],
+            ),
+            tool_def(
+                "scrape_structured",
+                "Fast structured CSS scraper: extracts a clean JSON array in 1 roundtrip. Fields use 'css_selector' or 'css_selector@attr'",
+                json!({
+                    "item_selector": { "type": "string", "description": "CSS selector for each repeated item container" },
+                    "fields": { "type": "object", "description": "Map of fieldName -> 'css_selector' or 'css_selector@attr'" },
+                    "limit": { "type": "integer", "description": "Max items (default 50, max 200)" }
+                }),
+                &["item_selector", "fields"],
+            ),
+            tool_def(
                 "detect_challenge",
                 "Detect CAPTCHA or bot-challenge vendor (Cloudflare Turnstile, reCAPTCHA, hCaptcha, Google Sorry, DataDome, PerimeterX, Akamai) and Turnstile token state",
                 json!({}),
@@ -367,6 +407,39 @@ impl McpServer {
                 "ai_engine": self.session.active_engine_label()
             })
             .to_string()),
+            "console_logs" => {
+                let level = args.get("level").and_then(|v| v.as_str());
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+                let logs = browser.console_logs(level, limit).await?;
+                Ok(serde_json::to_string_pretty(&logs)?)
+            }
+            "network_log" => {
+                let filter = args.get("filter").and_then(|v| v.as_str());
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+                let reqs = browser.network_log(filter, limit).await?;
+                Ok(serde_json::to_string_pretty(&reqs)?)
+            }
+            "network_body" => {
+                let rid = args["request_id"].as_str().unwrap_or("");
+                let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(8000) as usize;
+                let body = browser.network_body(rid, max_chars).await?;
+                Ok(serde_json::to_string_pretty(&body)?)
+            }
+            "clear_devtools" => {
+                browser.clear_devtools().await?;
+                Ok(json!({ "ok": true }).to_string())
+            }
+            "performance_metrics" => {
+                let perf = browser.performance_metrics().await?;
+                Ok(serde_json::to_string_pretty(&perf)?)
+            }
+            "scrape_structured" => {
+                let item_sel = args["item_selector"].as_str().unwrap_or("");
+                let fields = args.get("fields").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+                let data = browser.scrape_structured(item_sel, &fields, limit).await?;
+                Ok(serde_json::to_string_pretty(&data)?)
+            }
             "detect_challenge" => {
                 let v = browser.detect_challenge().await?;
                 Ok(serde_json::to_string_pretty(&v)?)

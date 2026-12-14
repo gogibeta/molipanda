@@ -30,7 +30,7 @@ gh api repos/gogibeta/molipanda/contents/install.sh -H "Accept: application/vnd.
 ```
 Or download directly with `gh`:
 ```bash
-gh release download v0.3.0 --repo gogibeta/molipanda --pattern "molipanda-linux-x86_64.tar.gz"
+gh release download v0.4.0 --repo gogibeta/molipanda --pattern "molipanda-linux-x86_64.tar.gz"
 tar -xzf molipanda-linux-x86_64.tar.gz
 install -m 755 molipanda ~/.local/bin/molipanda
 ```
@@ -111,10 +111,16 @@ molipanda --headed --ui-port 9228 --provider drex -P ~/.molipanda-prof mcp --por
 - **17-site real-world suite**: `0.57 s` avg DCL, `204.47 MB` avg settled RAM, releases memory between sites
 - **MCP tool discovery**: 30 tools in `5,835` bytes (~`1,459` tokens)
 
-## Low-Token AI Agent Architecture (v0.3.0)
+## Low-Token AI Agent Architecture (v0.4.0)
 - **Headless + Headed Dual Mode**: Default headless (15.4 MB idle RAM, 41 ms cold start) or `--headed` live interactive UI with inline AI prompt box, manual mouse/keyboard control, and runtime `/headed` / `/headless` switching.
 - **85%+ Pruned Shadow DOM & Same-Origin Iframe Tree**: Pierces open Shadow DOMs and same-origin iframes into compact numbered `[@id]` refs.
 - **DOM Delta Diffing**: On repeat steps on the same URL, sends only changed/new interactive elements to cut repeat-step token consumption.
 - **Native `isTrusted: true` CDP Clicks**: Dispatches native `Input.dispatchMouseEvent` (`mouseMoved` -> `mousePressed` -> `mouseReleased`) at element center coordinates (with automatic JS fallback).
 - **System-1 + System-2 Hybrid Routing**: Drex (`drex-max-v2`/`drex-latest`), TypeSafe Jev (`jev-1.14`), Lexmount WebJev (`WebJev-35B-A3B`), or OpenRouter Decisions (`openrouter-drex`/`openrouter-jev`) handle fast single-pass decisions (~171 ms, zero output tokens); low-confidence steps automatically escalate to a configured System-2 LLM or pause for human takeover in the Headed UI.
 - **Works Without Any AI Keys Too**: Full CLI (`fetch`, `run`, `doctor`), `--no-llm` REPL, Headed UI manual browsing, and 30-tool MCP server work out of the box with zero API keys.
+
+## Built-In DevTools & Structured Scraping (v0.4.0)
+- **DevTools Console (`console_logs` / `/console` / Headed UI Console drawer)**: Captures `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`, and `Log.entryAdded` in a bounded 200-entry ring buffer.
+- **DevTools Network (`network_log`, `network_body` / `/network` / Headed UI Network drawer)**: Captures HTTP method, status, MIME type, URL, failures, and extracts XHR/fetch/GraphQL JSON response bodies directly via `Network.getResponseBody`.
+- **Performance Metrics (`performance_metrics` / `/perf`)**: Reports DCL, Load, FP, FCP, DOM node count, resource count, and JS heap in one call.
+- **Fast Structured Scraper (`scrape_structured`)**: Extracts clean JSON arrays using `item_selector` + field map (`css_selector` or `css_selector@attr`) in a single CDP roundtrip.

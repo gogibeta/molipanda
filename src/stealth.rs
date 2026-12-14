@@ -190,6 +190,63 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
       });
     }
   } catch (_) {}
+
+  // Invisible Symbol-keyed DevTools fetch/XHR ring buffer (capped at 200, max 16KB body)
+  try {
+    const SYM = Symbol.for('__mp_net');
+    if (!window[SYM]) {
+      const buf = [];
+      let seq = 1;
+      const push = (entry) => {
+        if (buf.length >= 200) buf.shift();
+        buf.push(entry);
+      };
+      window[SYM] = buf;
+
+      const origFetch = window.fetch;
+      if (typeof origFetch === 'function') {
+        window.fetch = function(input, init) {
+          const rid = 'mp_' + (seq++);
+          const url = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+          const method = (init && init.method) ? String(init.method).toUpperCase() : ((input && input.method) ? String(input.method).toUpperCase() : 'GET');
+          const entry = { request_id: rid, method, url: String(url).slice(0, 300), resource_type: 'Fetch', status: 0, mime_type: '', failed: false, error_text: '', body: '' };
+          push(entry);
+          return origFetch.apply(this, arguments).then(resp => {
+            entry.status = resp.status || 0;
+            entry.mime_type = (resp.headers && resp.headers.get('content-type')) ? resp.headers.get('content-type').split(';')[0].trim() : '';
+            try {
+              resp.clone().text().then(t => { entry.body = String(t || '').slice(0, 16384); }).catch(() => {});
+            } catch (_) {}
+            return resp;
+          }, err => {
+            entry.failed = true;
+            entry.error_text = String(err || 'fetch failed').slice(0, 200);
+            throw err;
+          });
+        };
+      }
+
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__mp_meta = { method: String(method || 'GET').toUpperCase(), url: String(url || '').slice(0, 300) };
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        const meta = this.__mp_meta || { method: 'GET', url: '' };
+        const rid = 'mp_' + (seq++);
+        const entry = { request_id: rid, method: meta.method, url: meta.url, resource_type: 'XHR', status: 0, mime_type: '', failed: false, error_text: '', body: '' };
+        push(entry);
+        this.addEventListener('loadend', () => {
+          entry.status = this.status || 0;
+          try { entry.mime_type = (this.getResponseHeader('content-type') || '').split(';')[0].trim(); } catch (_) {}
+          try { if (typeof this.responseText === 'string') entry.body = this.responseText.slice(0, 16384); } catch (_) {}
+        });
+        this.addEventListener('error', () => { entry.failed = true; entry.error_text = 'XHR error'; });
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (_) {}
 })();
 "#;
 
