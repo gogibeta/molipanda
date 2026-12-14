@@ -2,8 +2,8 @@ use anyhow::Result;
 use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode},
-    response::IntoResponse,
-    routing::post,
+    response::{IntoResponse, Response},
+    routing::{get, post},
     Json, Router,
 };
 use serde_json::{json, Value};
@@ -22,6 +22,7 @@ pub struct McpServer {
     pub session: Arc<AgentSession>,
     pub allowed_tools: Option<HashSet<String>>,
     pub headed_url: Option<String>,
+    pub auth_token: Option<String>,
     /// Maps Mcp-Session-Id -> dedicated tab target_id for isolated multi-agent HTTP sessions
     sessions: Mutex<HashMap<String, String>>,
     call_lock: Mutex<()>,
@@ -38,9 +39,15 @@ impl McpServer {
             session,
             allowed_tools: filter,
             headed_url,
+            auth_token: None,
             sessions: Mutex::new(HashMap::new()),
             call_lock: Mutex::new(()),
         }
+    }
+
+    pub fn with_auth_token(mut self, token: Option<String>) -> Self {
+        self.auth_token = token.filter(|s| !s.trim().is_empty());
+        self
     }
 
     pub fn tool_definitions(&self) -> Vec<Value> {
@@ -149,7 +156,22 @@ impl McpServer {
                         .unwrap_or(false)
                 })
                 .collect(),
-            None => all,
+            None => {
+                let has_ai = self.session.llm.is_some() || self.session.decision.is_some();
+                let has_dec = self.session.decision.is_some();
+                all.into_iter()
+                    .filter(|t| {
+                        let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                        if name == "agent_task" && !has_ai {
+                            return false;
+                        }
+                        if name == "decide" && !has_dec {
+                            return false;
+                        }
+                        true
+                    })
+                    .collect()
+            }
         }
     }
 
@@ -181,11 +203,18 @@ impl McpServer {
         }
 
         let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "molipanda", "version": env!("CARGO_PKG_VERSION") }
-            })),
+            "initialize" => {
+                let negotiated = params
+                    .get("protocolVersion")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("2024-11-05");
+                Ok(json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "molipanda", "version": env!("CARGO_PKG_VERSION") }
+                }))
+            }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": self.tool_definitions() })),
             "tools/call" => {
@@ -372,13 +401,23 @@ impl McpServer {
                 Ok(serde_json::to_string_pretty(&outs)?)
             }
             "agent_task" => {
-                let task = args["task"].as_str().unwrap_or("");
-                let max_steps = args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
+                if self.session.llm.is_none() && self.session.decision.is_none() {
+                    return Ok(json!({
+                        "ok": false,
+                        "mode": "direct-zero-key",
+                        "message": "MoliPanda is running in direct zero-key MCP mode. Drive the browser directly using goto, fast_page_data, tree, click, fill, scrape_structured, console_logs, network_log, etc. (or set NACE_API_KEY / JEV_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY in env or ~/.config/molipanda/.env to enable MoliPanda's built-in sub-agent)."
+                    }).to_string());
+                }
+                let task = args
+                    .get("task")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Missing 'task'"))?;
+                let max_steps = args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
                 self.session.run_prompt(task, max_steps, None).await
             }
             "decide" => {
                 let dec = self.session.decision.as_ref().ok_or_else(|| {
-                    anyhow::anyhow!("No Drex/Jev/WebJev decision engine configured")
+                    anyhow::anyhow!("No Drex/Jev/WebJev provider configured inside MoliPanda (running in direct zero-key mode). Drive the browser directly with goto/tree/click/fill, or configure NACE_API_KEY / JEV_API_KEY / WEBJEV_API_KEY in env or ~/.config/molipanda/.env.")
                 })?;
                 let state = match args.get("state").and_then(|v| v.as_str()) {
                     Some(s) => s.to_string(),
@@ -541,11 +580,21 @@ impl McpServer {
 
     pub async fn serve_http(self: Arc<Self>, host: &str, port: u16) -> Result<()> {
         let app = Router::new()
-            .route("/mcp", post(http_mcp_post).delete(http_mcp_delete))
+            .route("/health", get(http_health))
+            .route(
+                "/mcp",
+                post(http_mcp_post)
+                    .get(http_mcp_get)
+                    .delete(http_mcp_delete)
+                    .options(http_mcp_options),
+            )
             .with_state(self);
 
         let listener = TcpListener::bind(format!("{}:{}", host, port)).await?;
-        eprintln!("MoliPanda HTTP MCP listening on http://{}:{}/mcp", host, port);
+        eprintln!(
+            "MoliPanda Streamable HTTP MCP listening on http://{}:{}/mcp (health: /health)",
+            host, port
+        );
         axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let ctrl_c = async {
@@ -571,11 +620,88 @@ impl McpServer {
     }
 }
 
+fn add_cors_headers(headers: &mut HeaderMap) {
+    headers.insert("access-control-allow-origin", HeaderValue::from_static("*"));
+    headers.insert(
+        "access-control-allow-methods",
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        "access-control-allow-headers",
+        HeaderValue::from_static("Content-Type, Authorization, Mcp-Session-Id, Accept"),
+    );
+    headers.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static("Mcp-Session-Id"),
+    );
+}
+
+fn check_auth(mcp: &McpServer, headers: &HeaderMap) -> bool {
+    let Some(ref expected) = mcp.auth_token else {
+        return true;
+    };
+    let provided = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .unwrap_or("");
+    provided == expected
+}
+
+async fn http_health(State(mcp): State<Arc<McpServer>>) -> impl IntoResponse {
+    let has_ai = mcp.session.llm.is_some() || mcp.session.decision.is_some();
+    let sessions_cnt = mcp.sessions.lock().await.len();
+    let tools_cnt = mcp.tool_definitions().len();
+    let mut resp_headers = HeaderMap::new();
+    add_cors_headers(&mut resp_headers);
+    (
+        StatusCode::OK,
+        resp_headers,
+        Json(json!({
+            "ok": true,
+            "name": "molipanda",
+            "version": env!("CARGO_PKG_VERSION"),
+            "mode": if has_ai { "ai-enabled" } else { "direct-zero-key" },
+            "engine": mcp.session.active_engine_label(),
+            "tools": tools_cnt,
+            "sessions": sessions_cnt,
+            "headed_url": mcp.headed_url,
+        })),
+    )
+}
+
+async fn http_mcp_options() -> impl IntoResponse {
+    let mut resp_headers = HeaderMap::new();
+    add_cors_headers(&mut resp_headers);
+    (StatusCode::NO_CONTENT, resp_headers)
+}
+
+async fn http_mcp_get(State(mcp): State<Arc<McpServer>>, headers: HeaderMap) -> Response {
+    let mut resp_headers = HeaderMap::new();
+    add_cors_headers(&mut resp_headers);
+    if !check_auth(&mcp, &headers) {
+        return (StatusCode::UNAUTHORIZED, resp_headers, "Unauthorized").into_response();
+    }
+    resp_headers.insert("allow", HeaderValue::from_static("POST, DELETE"));
+    (StatusCode::METHOD_NOT_ALLOWED, resp_headers).into_response()
+}
+
 async fn http_mcp_post(
     State(mcp): State<Arc<McpServer>>,
     headers: HeaderMap,
     Json(payload): Json<Value>,
-) -> impl IntoResponse {
+) -> Response {
+    let mut resp_headers = HeaderMap::new();
+    add_cors_headers(&mut resp_headers);
+    if !check_auth(&mcp, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            resp_headers,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+
     let incoming_sid = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
@@ -586,26 +712,35 @@ async fn http_mcp_post(
         _ => Uuid::new_v4().to_string(),
     };
 
-    let resp_body = mcp
-        .handle_rpc(payload, Some(&sid))
-        .await
-        .unwrap_or_else(|| json!({ "jsonrpc": "2.0", "result": {} }));
-
-    let mut resp_headers = HeaderMap::new();
     if let Ok(hv) = HeaderValue::from_str(&sid) {
         resp_headers.insert("mcp-session-id", hv);
     }
-    (StatusCode::OK, resp_headers, Json(resp_body))
+
+    match mcp.handle_rpc(payload, Some(&sid)).await {
+        Some(resp_body) => (StatusCode::OK, resp_headers, Json(resp_body)).into_response(),
+        // MCP Streamable HTTP spec: notifications return 202 Accepted with no body
+        None => (StatusCode::ACCEPTED, resp_headers).into_response(),
+    }
 }
 
 async fn http_mcp_delete(
     State(mcp): State<Arc<McpServer>>,
     headers: HeaderMap,
-) -> impl IntoResponse {
+) -> Response {
+    let mut resp_headers = HeaderMap::new();
+    add_cors_headers(&mut resp_headers);
+    if !check_auth(&mcp, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            resp_headers,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
     if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
         mcp.close_session(sid).await;
     }
-    (StatusCode::OK, Json(json!({ "closed": true })))
+    (StatusCode::OK, resp_headers, Json(json!({ "closed": true }))).into_response()
 }
 
 fn tool_def(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {

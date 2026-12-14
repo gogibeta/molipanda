@@ -1,4 +1,4 @@
-# MoliPanda (`v0.4.6`)
+# MoliPanda (`v0.4.7`)
 
 **MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
@@ -63,6 +63,8 @@ and never claim a solve without evidence.
 | `src/sidecar.rs` | Optional headed Chrome/Chromium sidecar (spawned only on a detected challenge): obtains a Turnstile token for injection, or reads the real page after a Managed Challenge that Moli cannot complete. No new dependency; binary unchanged. |
 | `src/agent.rs` | Autonomous System-1 decision loop with DOM delta diffing, System-2 LLM escalation, HITL `wait_for_human_if_challenged` & `wait_for_challenge_clear`, interactive REPL, and 30+ slash commands. |
 | `src/headed_ui.rs` | Embedded Axum HTTP + WebSocket live-view server (`--headed`): real-time viewport streaming, manual mouse/scroll/keyboard forwarding, inline AI prompt box, live agent event log, DevTools Console & Network drawers, Cookies & AI Tree inspectors, Stop takeover, and HITL Challenge Banner with **Recheck page** & **Save Cookies**. |
+| `src/env_loader.rs` | Optional zero-friction `.env` (`./.env`, `~/.config/molipanda/.env`, `~/.molipanda/.env`) and OpenCode `auth.json` Drex/Jev key auto-discovery (never required; never overrides explicit env vars). |
+| `src/integrate.rs` | One-command `molipanda integrate <opencode|rakazo|claude|cursor|all>` config generator (with `--write` JSON merge for OpenCode). |
 | `src/mcp.rs` | Native Model Context Protocol (`2024-11-05`) server over `stdio` and multi-session HTTP (`POST`/`DELETE /mcp`), exposing all **37 tools** with `--tools` allowlist and mid-RPC `SIGINT`/`SIGTERM` cleanup. |
 | `src/script.rs` | `MoliScript` (`.ms.json`) action recorder and zero-token deterministic replayer. |
 
@@ -323,6 +325,34 @@ Available in both the terminal REPL (`molipanda agent`) and the Headed UI inline
 ```
 
 Add `"--headed"` to `args` if you want a live interactive browser window (`http://127.0.0.1:9228`) alongside your MCP agent. For remote or multi-agent setups, run `molipanda mcp --port 8765` and connect via `POST /mcp` (`Mcp-Session-Id` header gives each client its own isolated tab; `DELETE /mcp` closes that session's tab).
+
+### Zero-Key External Agents: OpenCode, Rakazo, Claude Code & Cursor
+
+MoliPanda **never requires an API key inside MoliPanda** when driven by an external agent over MCP:
+
+- **Direct Zero-Key Mode**: When no LLM/Decision key is configured (or when `--no-llm` / `--direct` is passed to `molipanda mcp`), MoliPanda automatically hides `agent_task` and `decide` from `tools/list` and exposes its **36 direct browser, DevTools, and scraping tools**. Your host agent's own model — including **OpenCode** (with Claude, DeepSeek, Gemini, or Drex/Jev configured inside OpenCode) or **Rakazo** — drives the browser directly with zero duplicate keys.
+- **Universal Drex / Jev Auto-Discovery**: If you *do* have Drex, Jev, WebJev, or OpenRouter keys configured in your shell env, `./.env`, `~/.config/molipanda/.env`, `~/.molipanda/.env`, or OpenCode's `~/.local/share/opencode/auth.json`, MoliPanda picks them up automatically (never overriding explicit env vars) and enables `decide` + `agent_task` (38 tools).
+- **One-Command Config Generation**:
+
+```bash
+# Auto-merge zero-key MoliPanda MCP into ~/.config/opencode/opencode.json
+molipanda integrate opencode --write
+
+# Print Rakazo stdio + Streamable HTTP MCP configs (drop-in pure-Rust browser for Rakazo)
+molipanda integrate rakazo
+
+# Print all configs (OpenCode, Rakazo, Claude Code/Desktop, Cursor)
+molipanda integrate all
+```
+
+- **Rakazo / Remote Streamable HTTP MCP (`2025-03-26` + `2024-11-05`)**:
+  Start MoliPanda as a lightweight multi-session sidecar (drop-in pure-Rust alternative to CamoFox/Playwright):
+  ```bash
+  molipanda mcp --no-llm --host 127.0.0.1 --port 8765 --auth-token "$MOLIPANDA_MCP_TOKEN"
+  ```
+  - Endpoint: `http://127.0.0.1:8765/mcp` (`POST` JSON-RPC, `202 Accepted` on notifications, `DELETE` closes session tab, `GET /mcp` returns `405 Allow: POST, DELETE`)
+  - Health probe: `GET http://127.0.0.1:8765/health` → `200 OK` JSON (`ok`, `version`, `mode`, `tools`, `sessions`, `headed_url`)
+  - Session isolation: each `Mcp-Session-Id` gets its own dedicated browser tab.
 
 ### Complete 38-Tool Reference
 

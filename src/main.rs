@@ -3,6 +3,8 @@ mod cdp;
 mod captcha_api;
 mod cfsolve;
 mod decision;
+mod env_loader;
+mod integrate;
 mod headed_ui;
 mod llm;
 mod mcp;
@@ -238,6 +240,29 @@ enum Commands {
         /// Comma-separated allowlist of MCP tool names (e.g. goto,tree,click)
         #[arg(long)]
         tools: Option<String>,
+
+        /// Force zero-key direct browser MCP mode (hides built-in agent_task/decide tools so external agents like OpenCode/Rakazo drive directly)
+        #[arg(long, alias = "direct")]
+        no_llm: bool,
+
+        /// Optional Bearer token for HTTP MCP (/mcp); also reads MOLIPANDA_MCP_TOKEN
+        #[arg(long)]
+        auth_token: Option<String>,
+    },
+
+    /// Print or write zero-key MCP integration configs for OpenCode, Rakazo, Claude, or Cursor
+    Integrate {
+        /// Target client: opencode, rakazo, claude, cursor, or all
+        #[arg(default_value = "all")]
+        target: String,
+
+        /// Generate Streamable HTTP MCP config for this port instead of stdio
+        #[arg(long)]
+        http_port: Option<u16>,
+
+        /// Write/merge the OpenCode config directly into ~/.config/opencode/opencode.json
+        #[arg(long)]
+        write: bool,
     },
 
     /// Start Moli CDP server + optional headed interactive UI and keep running
@@ -299,6 +324,7 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    env_loader::load_optional_env();
     let cli = Cli::parse();
 
     // Interactive and MCP navigation must return control for human handoff.
@@ -309,7 +335,7 @@ async fn main() -> Result<()> {
         "MOLIPANDA_SOLVER_TIMEOUT_SECS",
         cli.browser.solver_timeout.max(5).to_string(),
     );
-    if !matches!(&cli.command, Commands::Setup { .. } | Commands::Doctor) {
+    if !matches!(&cli.command, Commands::Setup { .. } | Commands::Doctor | Commands::Integrate { .. }) {
         crate::setup::hint_if_missing();
     }
     std::env::set_var(
@@ -606,14 +632,29 @@ async fn main() -> Result<()> {
             Ok(())
         }
 
-        Commands::Mcp { port, host, tools } => {
+        Commands::Integrate {
+            target,
+            http_port,
+            write,
+        } => {
+            integrate::run(&target, cli.browser.headed, http_port, write)?;
+            Ok(())
+        }
+
+        Commands::Mcp {
+            port,
+            host,
+            tools,
+            no_llm,
+            auth_token,
+        } => {
             let mut proc = MoliProcess::spawn(cli.browser.to_moli_config(0)).await?;
             let browser = Arc::new(BrowserController::connect(proc.http_base()).await?);
             browser
                 .auto_load_profile_cookies(cli.browser.profile_dir.as_deref())
                 .await;
 
-            let (llm_client, dec_client) = cli.ai.build_clients(false)?;
+            let (llm_client, dec_client) = cli.ai.build_clients(no_llm)?;
             let expected_ui = if cli.browser.headed {
                 Some(format!("http://{}:{}", cli.browser.ui_host, cli.browser.ui_port))
             } else {
@@ -642,7 +683,8 @@ async fn main() -> Result<()> {
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
             });
-            let server = Arc::new(McpServer::new(session, allow, headed_url));
+            let token = auth_token.or_else(|| std::env::var("MOLIPANDA_MCP_TOKEN").ok());
+            let server = Arc::new(McpServer::new(session, allow, headed_url).with_auth_token(token));
             if let Some(p) = port {
                 server.serve_http(&host, p).await?;
             } else {

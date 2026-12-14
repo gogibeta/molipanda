@@ -1,4 +1,4 @@
-# MoliPanda (`v0.4.3`) — Complete LLM & AI Agent Reference
+# MoliPanda (`v0.4.7`) — Complete LLM & AI Agent Reference
 
 > MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
 
@@ -44,7 +44,7 @@
 6. **Handling Verification Screens**: Check `detect_challenge.requires_human`. If true, ask the user to complete the check in the headed view and call `wait_for_challenge_clear`. Inspect the new page and confirm the application outcome. Do not duplicate a user submission.
 7. **Multi-Tab Parallelism**: Use `new_tab(url)`, `list_tabs()`, `switch_tab(target)`, and `close_tab(target)`. Never pass empty string `""` as `target` (rejected).
 
-## Complete MCP Tool Schemas (38 Tools, Protocol `2024-11-05`)
+## Complete MCP Tool Schemas (38 Tools, Protocol `2025-03-26` / `2024-11-05`)
 
 Transport:
 - stdio: `molipanda mcp [--headed] [--ui-port 9228] [--profile-dir <DIR>] [--tools <csv>]`
@@ -138,3 +138,10 @@ Interactive Slash Commands (REPL & Headed UI prompt box):
 }
 ```
 Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `wait`, `eval`, `extract_tree`, `extract_markdown`, `screenshot`, `new_tab`, `switch_tab`, `close_tab`.
+
+## Zero-Key External Agents (OpenCode, Rakazo, Claude Code, Cursor)
+
+- **No API keys required inside MoliPanda**: Run `molipanda mcp` (or `molipanda mcp --no-llm`). When no internal model key is configured, `agent_task` and `decide` are automatically hidden from `tools/list` (36 direct tools) so external agents (OpenCode, Rakazo, Claude Code, Cursor — including OpenCode with Drex/Jev integrated) drive MoliPanda directly without dead tools.
+- **Universal Key Auto-Discovery**: Optionally reads `./.env`, `~/.config/molipanda/.env`, `~/.molipanda/.env`, and OpenCode's `~/.local/share/opencode/auth.json` (`nace`/`drex` -> `NACE_API_KEY`, `jev`/`typesafe` -> `JEV_API_KEY`, `webjev` -> `WEBJEV_API_KEY`, `openrouter` -> `OPENROUTER_API_KEY`) without ever overriding explicit env vars.
+- **Streamable HTTP MCP (Rakazo / Remote)**: `molipanda mcp --no-llm --port 8765 [--auth-token <TOKEN>]` serves `POST /mcp` (`202 Accepted` on notifications, `Mcp-Session-Id` per-tab isolation, CORS, optional `Authorization: Bearer`), `DELETE /mcp`, `GET /mcp` (`405`), and `GET /health` (`200 OK` JSON).
+- **One-Command Setup**: `molipanda integrate <opencode|rakazo|claude|cursor|all> [--headed] [--http-port 8765] [--write]`.
