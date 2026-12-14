@@ -58,6 +58,10 @@ const HEADED_UI_HTML: &str = r##"<!DOCTYPE html>
   .log-row.error .badge { background: #f8514944; color: #ff7b72; }
   .ai-bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px; }
   .engine-pill { font-size: 11px; padding: 4px 8px; border-radius: 999px; background: #1f6feb22; border: 1px solid #388bfd66; color: #79c0ff; white-space: nowrap; }
+  .challenge-banner { display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: #3b2606; border-bottom: 1px solid #d29922; color: #f8d486; font-size: 12px; }
+  .challenge-banner.visible { display: flex; }
+  .challenge-banner .actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .challenge-banner button.resume { background: #d29922; color: #0d1117; border-color: #e3b341; font-weight: 600; }
   .status { padding: 3px 10px; background: #0d1117; border-top: 1px solid #21262d; font-size: 11px; color: #8b949e; display: flex; justify-content: space-between; }
 </style>
 </head>
@@ -75,6 +79,13 @@ const HEADED_UI_HTML: &str = r##"<!DOCTYPE html>
     <button onclick="openConsole()" title="DevTools Console & JS Errors">Console</button>
     <button onclick="openNetwork()" title="DevTools Network Requests">Network</button>
     <button onclick="saveScript()" title="Save recorded actions to MoliScript">Save Script</button>
+  </div>
+  <div class="challenge-banner" id="challengeBanner">
+    <span id="challengeText">Verification required — complete it in the browser below. MoliPanda will auto-resume once cleared.</span>
+    <div class="actions">
+      <button class="resume" onclick="resumeAgent()">I've Solved It — Resume</button>
+      <button onclick="saveCookiesQuick()">Save Cookies</button>
+    </div>
   </div>
   <div class="main">
     <div class="stage">
@@ -166,7 +177,17 @@ function connect() {
     } else if (msg.type === 'agent_event') {
       const conf = (msg.confidence != null) ? ` (${(msg.confidence * 100).toFixed(1)}%)` : '';
       appendLog(msg.kind, `#${msg.step} ${msg.action}${conf}`, msg.detail);
-      if (msg.kind === 'done' || msg.kind === 'handoff' || msg.kind === 'error' || msg.kind === 'stopped') {
+      const banner = document.getElementById('challengeBanner');
+      if (msg.kind === 'challenge_pause') {
+        document.getElementById('challengeText').textContent = msg.detail || 'Verification required — complete it below to auto-resume.';
+        banner.classList.add('visible');
+        statusEl.textContent = 'Paused for human verification (auto-resumes on clear)';
+        screenEl.focus();
+      } else if (msg.kind === 'challenge_resumed') {
+        banner.classList.remove('visible');
+        statusEl.textContent = 'Verification cleared — agent resuming...';
+      } else if (msg.kind === 'done' || msg.kind === 'handoff' || msg.kind === 'error' || msg.kind === 'stopped') {
+        banner.classList.remove('visible');
         setRunning(false);
         statusEl.textContent = msg.kind === 'handoff' ? 'Paused for manual takeover' : 'Agent finished';
       }
@@ -189,7 +210,16 @@ function runPrompt() {
 function stopAgent() {
   send({type: 'stop_agent'});
   setRunning(false);
+  document.getElementById('challengeBanner').classList.remove('visible');
   appendLog('handoff', 'stopped', 'Cancelled by user — manual control active');
+}
+function resumeAgent() {
+  send({type: 'resume_agent'});
+  document.getElementById('challengeBanner').classList.remove('visible');
+  statusEl.textContent = 'Resuming agent after manual verification...';
+}
+function saveCookiesQuick() {
+  send({type: 'save_cookies_quick', path: 'molipanda_cookies.json'});
 }
 function saveScript() {
   send({type: 'save_script', path: 'session.ms.json'});
@@ -428,6 +458,33 @@ async fn handle_live_socket(socket: WebSocket, session: Arc<AgentSession>) {
                             })
                             .to_string(),
                         );
+                    }
+                    "resume_agent" => {
+                        session.hitl_resume.notify_waiters();
+                        let _ = out_tx.send(
+                            json!({ "type": "status", "text": "Resuming agent after human verification..." })
+                                .to_string(),
+                        );
+                    }
+                    "save_cookies_quick" => {
+                        let path = val
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("molipanda_cookies.json");
+                        match session.browser.save_cookies_file(Path::new(path)).await {
+                            Ok(n) => {
+                                let _ = out_tx.send(
+                                    json!({ "type": "status", "text": format!("Saved {} cookies to {}", n, path) })
+                                        .to_string(),
+                                );
+                            }
+                            Err(e) => {
+                                let _ = out_tx.send(
+                                    json!({ "type": "status", "text": format!("Cookie save failed: {}", e) })
+                                        .to_string(),
+                                );
+                            }
+                        }
                     }
                     "save_script" => {
                         let path = val

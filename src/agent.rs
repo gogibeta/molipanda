@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Notify};
 
 use crate::cdp::BrowserController;
 use crate::decision::DecisionClient;
@@ -52,6 +52,8 @@ pub struct AgentSession {
     pub llm: Option<Arc<LlmClient>>,
     pub decision: Option<Arc<DecisionClient>>,
     pub headed_url: Option<String>,
+    pub hitl_resume: Arc<Notify>,
+    pub hitl_timeout_secs: u64,
 }
 
 impl AgentSession {
@@ -61,6 +63,10 @@ impl AgentSession {
         decision: Option<Arc<DecisionClient>>,
         headed_url: Option<String>,
     ) -> Self {
+        let hitl_timeout_secs = std::env::var("MOLIPANDA_HITL_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(180);
         Self {
             browser,
             script: Mutex::new(MoliScript::new(Some(
@@ -69,6 +75,169 @@ impl AgentSession {
             llm,
             decision,
             headed_url,
+            hitl_resume: Arc::new(Notify::new()),
+            hitl_timeout_secs,
+        }
+    }
+
+    /// Human-in-the-Loop (HITL) challenge handoff:
+    /// Detects verification/CAPTCHA screens, pauses the autonomous loop so the human
+    /// can complete verification in the Headed UI, auto-resumes as soon as the page
+    /// clears (or when the user clicks Resume), and optionally persists cookies.
+    pub async fn wait_for_human_if_challenged(
+        &self,
+        step: usize,
+        engine: &str,
+        events: &Option<mpsc::UnboundedSender<AgentEvent>>,
+    ) -> Result<bool> {
+        let ch = match self.browser.detect_challenge().await {
+            Ok(v) => v,
+            Err(_) => return Ok(false),
+        };
+        if !ch.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Ok(false);
+        }
+        let ctype = ch
+            .get("challenge_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("verification_challenge")
+            .to_string();
+        let ui_hint = self
+            .headed_url
+            .as_deref()
+            .map(|u| format!(" Open {} to complete it.", u))
+            .unwrap_or_default();
+        let pause_msg = format!(
+            "Verification screen detected ({}). Complete it in the live browser — MoliPanda will auto-resume once cleared (timeout {}s).{}",
+            ctype, self.hitl_timeout_secs, ui_hint
+        );
+        eprintln!("[HITL pause] {}", pause_msg);
+        emit(
+            events,
+            AgentEvent {
+                kind: "challenge_pause".to_string(),
+                step,
+                engine: engine.to_string(),
+                action: ctype.clone(),
+                confidence: None,
+                detail: pause_msg,
+            },
+        );
+
+        let started = tokio::time::Instant::now();
+        let deadline = started + std::time::Duration::from_secs(self.hitl_timeout_secs);
+        let mut resumed_manually = false;
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                let msg = format!(
+                    "Verification ({}) not cleared within {}s; paused for manual takeover.",
+                    ctype, self.hitl_timeout_secs
+                );
+                emit(
+                    events,
+                    AgentEvent {
+                        kind: "handoff".to_string(),
+                        step,
+                        engine: engine.to_string(),
+                        action: ctype,
+                        confidence: None,
+                        detail: msg.clone(),
+                    },
+                );
+                return Err(anyhow!(msg));
+            }
+            tokio::select! {
+                _ = self.hitl_resume.notified() => {
+                    resumed_manually = true;
+                    break;
+                }
+                _ = tokio::time::sleep(rem.min(std::time::Duration::from_millis(1200))) => {
+                    if let Ok(cur) = self.browser.detect_challenge().await {
+                        if !cur.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(jar_path) = std::env::var("MOLIPANDA_COOKIE_JAR") {
+            if !jar_path.trim().is_empty() {
+                let _ = self.browser.save_cookies_file(Path::new(&jar_path)).await;
+            }
+        }
+        let waited_ms = started.elapsed().as_millis();
+        let resume_msg = if resumed_manually {
+            format!("Manual Resume clicked after {}ms — continuing task", waited_ms)
+        } else {
+            format!("Verification cleared after {}ms — auto-resuming task", waited_ms)
+        };
+        eprintln!("[HITL resume] {}", resume_msg);
+        emit(
+            events,
+            AgentEvent {
+                kind: "challenge_resumed".to_string(),
+                step,
+                engine: engine.to_string(),
+                action: "resumed".to_string(),
+                confidence: None,
+                detail: resume_msg,
+            },
+        );
+        Ok(true)
+    }
+
+    pub async fn wait_for_challenge_clear(&self, timeout_secs: u64) -> Result<Value> {
+        let started = tokio::time::Instant::now();
+        let initial = self.browser.detect_challenge().await?;
+        if !initial.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return Ok(json!({
+                "cleared": true,
+                "was_challenged": false,
+                "waited_ms": 0,
+                "url": initial.get("url").cloned().unwrap_or(json!("")),
+                "title": initial.get("title").cloned().unwrap_or(json!("")),
+            }));
+        }
+        let deadline = started + std::time::Duration::from_secs(timeout_secs.max(1));
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                let cur = self.browser.detect_challenge().await.unwrap_or(initial);
+                return Ok(json!({
+                    "cleared": false,
+                    "was_challenged": true,
+                    "waited_ms": started.elapsed().as_millis() as u64,
+                    "challenge_type": cur.get("challenge_type").cloned().unwrap_or(json!(null)),
+                    "headed_url": self.headed_url,
+                }));
+            }
+            tokio::select! {
+                _ = self.hitl_resume.notified() => {
+                    let cur = self.browser.detect_challenge().await.unwrap_or(json!({}));
+                    return Ok(json!({
+                        "cleared": true,
+                        "was_challenged": true,
+                        "resumed_manually": true,
+                        "waited_ms": started.elapsed().as_millis() as u64,
+                        "title": cur.get("title").cloned().unwrap_or(json!("")),
+                    }));
+                }
+                _ = tokio::time::sleep(rem.min(std::time::Duration::from_millis(1000))) => {
+                    if let Ok(cur) = self.browser.detect_challenge().await {
+                        if !cur.get("detected").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            return Ok(json!({
+                                "cleared": true,
+                                "was_challenged": true,
+                                "resumed_manually": false,
+                                "waited_ms": started.elapsed().as_millis() as u64,
+                                "title": cur.get("title").cloned().unwrap_or(json!("")),
+                            }));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -463,6 +632,7 @@ impl AgentSession {
         let mut prev_url = String::new();
         let mut prev_elem_set: std::collections::HashSet<String> = std::collections::HashSet::new();
         for step in 1..=max_steps {
+            self.wait_for_human_if_challenged(step, &engine, &events).await?;
             let snap = self.browser.extract_snapshot().await?;
             let mut criteria = Map::new();
             criteria.insert(
@@ -791,6 +961,7 @@ impl AgentSession {
         }];
 
         for step in 1..=max_steps {
+            self.wait_for_human_if_challenged(step, &engine, &events).await?;
             let reply = llm.complete(AGENT_SYSTEM_PROMPT, &messages).await?;
             let cleaned = match extract_json_object(&reply) {
                 Ok(c) => c,

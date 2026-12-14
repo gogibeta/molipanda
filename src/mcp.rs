@@ -119,6 +119,12 @@ impl McpServer {
                 &[],
             ),
             tool_def(
+                "wait_for_challenge_clear",
+                "Human-in-the-loop (HITL) handoff: pause until a verification/CAPTCHA screen clears (auto-detects or wakes when user clicks Resume in Headed UI)",
+                json!({ "timeout_secs": { "type": "integer", "description": "Max seconds to wait for human verification (default 120)" } }),
+                &[],
+            ),
+            tool_def(
                 "fast_page_data",
                 "Fast single-call bounded page loader for AI agents: returns title, url, challenge status, interactive tree, and bounded visible text",
                 json!({ "max_chars": { "type": "integer", "description": "Max text characters (default 4000)" } }),
@@ -442,6 +448,11 @@ impl McpServer {
             }
             "detect_challenge" => {
                 let v = browser.detect_challenge().await?;
+                Ok(serde_json::to_string_pretty(&v)?)
+            }
+            "wait_for_challenge_clear" => {
+                let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(120);
+                let v = self.session.wait_for_challenge_clear(timeout_secs).await?;
                 Ok(serde_json::to_string_pretty(&v)?)
             }
             "fast_page_data" => {
