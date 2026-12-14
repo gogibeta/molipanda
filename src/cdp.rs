@@ -140,6 +140,7 @@ impl CdpSession {
         let events_clone = events_tx.clone();
         let console_clone = console_buf.clone();
         let network_clone = network_buf.clone();
+        let tx_dialog = tx.clone();
         let reader_handle = tokio::spawn(async move {
             while let Some(Ok(msg)) = read.next().await {
                 if let Message::Text(text) = msg {
@@ -157,6 +158,23 @@ impl CdpSession {
                         } else if let Some(method) = val.get("method").and_then(|v| v.as_str()) {
                             let params = val.get("params").cloned().unwrap_or(json!({}));
                             match method {
+                                "Page.javascriptDialogOpening" => {
+                                    let dtype = params.get("type").and_then(|v| v.as_str()).unwrap_or("alert");
+                                    let dmsg = params.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                                    let dismiss = json!({
+                                        "id": 999999999u64,
+                                        "method": "Page.handleJavaScriptDialog",
+                                        "params": { "accept": false }
+                                    });
+                                    let _ = tx_dialog.send(dismiss.to_string());
+                                    let mut cb = console_clone.lock().await;
+                                    if cb.len() >= 200 { cb.pop_front(); }
+                                    cb.push_back(ConsoleEntry {
+                                        level: "warning".to_string(),
+                                        source: "dialog".to_string(),
+                                        text: format!("[dialog:{}] {}", dtype, dmsg).chars().take(500).collect(),
+                                    });
+                                }
                                 "Runtime.consoleAPICalled" => {
                                     let level = params.get("type").and_then(|v| v.as_str()).unwrap_or("log").to_string();
                                     let text = params
@@ -460,7 +478,7 @@ impl BrowserController {
                 .ok_or_else(|| anyhow!("Tab index {} out of range ({} tabs)", idx, tabs.len()))?
         } else {
             tabs.iter()
-                .find(|t| t.id == id_or_index || t.id.starts_with(id_or_index))
+                .find(|t| !id_or_index.trim().is_empty() && (t.id == id_or_index || t.id.starts_with(id_or_index)))
                 .ok_or_else(|| anyhow!("Tab '{}' not found", id_or_index))?
         };
         self.attach_tab(&tab.id).await?;
@@ -477,7 +495,7 @@ impl BrowserController {
                         .ok_or_else(|| anyhow!("Tab index {} out of range", idx))?
                 } else {
                     tabs.iter()
-                        .find(|t| t.id == spec || t.id.starts_with(spec))
+                        .find(|t| !spec.trim().is_empty() && (t.id == spec || t.id.starts_with(spec)))
                         .map(|t| t.id.clone())
                         .ok_or_else(|| anyhow!("Tab '{}' not found", spec))?
                 }
@@ -758,7 +776,31 @@ impl BrowserController {
         {
             return Ok(());
         }
-        // Fallback: dispatch char events
+        // Fast JS fallback for long strings (> 64 chars) to avoid thousands of CDP roundtrips
+        if text.chars().count() > 64 {
+            let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+            let js = format!(r#"(() => {{
+                const el = document.activeElement;
+                const txt = {};
+                if (!el) return false;
+                if (typeof el.value === 'string') {{
+                    const s = el.selectionStart ?? el.value.length;
+                    const e = el.selectionEnd ?? el.value.length;
+                    el.value = el.value.slice(0, s) + txt + el.value.slice(e);
+                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                    return true;
+                }}
+                if (el.isContentEditable) {{
+                    document.execCommand('insertText', false, txt);
+                    return true;
+                }}
+                return false;
+            }})()"#, escaped);
+            let _ = self.eval(&js).await;
+            return Ok(());
+        }
+        // Fallback: dispatch char events for short strings
         for ch in text.chars() {
             let s = ch.to_string();
             let _ = session
@@ -1181,7 +1223,12 @@ impl BrowserController {
         let mut out: Vec<NetworkEntry> = combined
             .into_iter()
             .filter(|e| match filt.as_deref() {
-                None | Some("") => true,
+                None | Some("") | Some("all") => true,
+                Some("api") => {
+                    let rt = e.resource_type.to_lowercase();
+                    rt == "fetch" || rt == "xhr" || rt == "xmlhttprequest" || e.request_id.starts_with("mp_")
+                }
+                Some("error") | Some("errors") | Some("failed") => e.failed || e.status >= 400,
                 Some(f) => {
                     e.url.to_lowercase().contains(f)
                         || e.resource_type.to_lowercase().contains(f)
@@ -1321,7 +1368,7 @@ impl BrowserController {
                 }
                 if (node.nodeType !== 1) return '';
                 const tag = node.tagName;
-                if (skip.has(tag)) return '';
+                if (skip.has(tag) || node.hidden || (node.getAttribute && node.getAttribute('aria-hidden') === 'true')) return '';
                 const children = Array.from(node.childNodes).map(walk).join('');
                 switch (tag) {
                     case 'H1': return `\n# ${children.trim()}\n`;
@@ -1343,9 +1390,17 @@ impl BrowserController {
                     default: return children;
                 }
             }
-            const md = walk(document.body || document.documentElement)
+            const rawLines = walk(document.body || document.documentElement)
                 .replace(/\n{3,}/g, '\n\n')
-                .trim();
+                .trim()
+                .split('\n');
+            const dedup = [];
+            for (const ln of rawLines) {
+                const t = ln.trim();
+                if (t && dedup.length > 0 && dedup[dedup.length - 1].trim() === t) continue;
+                dedup.push(ln);
+            }
+            const md = dedup.join('\n').replace(/\n{3,}/g, '\n\n').trim();
             return `# ${title}\nSource: ${url}\n\n${md}`.slice(0, 12000);
         })()"#;
         let val = self.eval(js).await?;

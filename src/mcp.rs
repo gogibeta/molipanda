@@ -462,13 +462,46 @@ impl McpServer {
         let mut lines = stdin.lines();
         let mut stdout = tokio::io::stdout();
 
-        while let Some(line) = lines.next_line().await? {
+        #[cfg(unix)]
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+
+        loop {
+            let next = tokio::select! {
+                res = lines.next_line() => res?,
+                _ = tokio::signal::ctrl_c() => None,
+                _ = async {
+                    #[cfg(unix)]
+                    if let Some(ref mut s) = sigterm {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                    #[cfg(not(unix))]
+                    std::future::pending::<()>().await;
+                } => None,
+            };
+            let Some(line) = next else { break; };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             if let Ok(req) = serde_json::from_str::<Value>(trimmed) {
-                if let Some(resp) = self.handle_rpc(req, None).await {
+                let rpc_res = tokio::select! {
+                    r = self.handle_rpc(req, None) => Some(r),
+                    _ = tokio::signal::ctrl_c() => None,
+                    _ = async {
+                        #[cfg(unix)]
+                        if let Some(ref mut s) = sigterm {
+                            s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                        #[cfg(not(unix))]
+                        std::future::pending::<()>().await;
+                    } => None,
+                };
+                let Some(maybe_resp) = rpc_res else { break; };
+                if let Some(resp) = maybe_resp {
                     let mut out = serde_json::to_string(&resp)?;
                     out.push('\n');
                     stdout.write_all(out.as_bytes()).await?;
