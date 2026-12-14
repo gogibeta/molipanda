@@ -72,7 +72,7 @@ Two clean runs on InstaBox:
 
 The old `moli.sh` installer is **dead** (HTTP 000); the installer now uses
 `github.com/lexmount/moli/releases`. The solver is published as
-`cfsolve-<platform>-<arch>.tar.gz` (default `Chalupandey07/molipanda-dist`,
+`cfsolve-<platform>-<arch>.tar.gz` (default `gogibeta/molipanda` release `cfsolve-latest`,
 override with `MOLIPANDA_CFSOLVE_DIST`), so no Rust/CMake/nasm is needed.
 
 

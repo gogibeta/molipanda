@@ -12,7 +12,7 @@ REPO="${CFSOLVE_REPO:-https://github.com/chris124567/cfsolve}"
 COMMIT="${CFSOLVE_COMMIT:-5f60522}"
 PREFIX="${CFSOLVE_PREFIX:-$HOME/.local/share/molipanda/cfsolve}"
 WORK="${CFSOLVE_WORK:-$PREFIX/src}"
-DIST="${MOLIPANDA_CFSOLVE_DIST:-https://github.com/Chalupandey07/molipanda-dist/releases/download/cfsolve-latest}"
+DIST="${MOLIPANDA_CFSOLVE_DIST:-https://github.com/gogibeta/molipanda/releases/download/cfsolve-latest}"
 FROM_SOURCE=0
 for arg in "$@"; do
   case "$arg" in
