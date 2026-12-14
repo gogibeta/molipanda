@@ -10,21 +10,25 @@ lands, proof uploads), but **Cloudflare rejects the proof on real sitekeys**, so
 Turnstile/Managed challenge is **not solved yet**. Every token obtained so far came from a
 dummy test sitekey that Cloudflare does not validate.
 
-## Verified results (current build)
+## Verified results (current build, last full run 2026-12-14)
+
+Reporting is now calibrated: `solved` is only true when the wall is actually gone,
+a dummy response is labelled `test_token`, and a stored cookie with the wall still
+up is `blocked`.
 
 | URL | Sitekey | Reported | Actually |
 |---|---|---|---|
 | demo.turnstile.workers.dev | `1x00000000000000000000AA` (test) | `test_token` | dummy token only |
 | 2captcha.com/demo/cloudflare-turnstile | test | `test_token` | dummy token only |
 | **100milionseek.top/signup** | **`0x4AAAAAAF90sonhEtKz99j2` (real)** | `none` | **no token, timeout** |
-| nowsecure.nl | none | `none` | page loads |
-| producthunt.com | none | `none` | page loads |
-| dnstest.dev | none | `none` | page loads |
+| nowsecure.nl | none | `clearance` | **solved** — real page loads |
+| producthunt.com | none | `none` | real page loads, no challenge |
+| dnstest.dev | none | `none` | real page loads, no challenge |
 | basescan.org | managed | `blocked` | cookie stored, wall still shown |
 | bscscan.com | managed | `blocked` | cookie stored, wall still shown |
 | tronscan.org | managed | `blocked` | cookie stored, wall still shown |
 | glassdoor.com | managed | `blocked` | cookie stored, wall still shown |
-| g2.com | DataDome | `blocked` | not Cloudflare at all |
+| g2.com | DataDome | `none` | real page loads; not Cloudflare |
 
 **100milionseek.top/signup is the only genuine test.** Real Chrome on the same box and IP
 gets a 730-char token there. Moli does not.
