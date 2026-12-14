@@ -32,11 +32,7 @@ jobs:
             asset_name: molipanda-linux-aarch64
             ext: tar.gz
             bin: molipanda
-          - os: macos-14
-            target: aarch64-apple-darwin
-            asset_name: molipanda-macos-aarch64
-            ext: tar.gz
-            bin: molipanda
+          # macOS runners require paid minutes; install.sh builds from source there.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset_name: molipanda-windows-x86_64
