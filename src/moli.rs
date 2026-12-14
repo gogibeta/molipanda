@@ -68,19 +68,40 @@ impl MoliProcess {
                 return Ok(p);
             }
         }
+        // Windows executables carry .exe; also look beside this binary, which is
+        // where the installers put both programs.
+        let names: &[&str] = if cfg!(target_os = "windows") {
+            &["moli.exe", "moli"]
+        } else {
+            &["moli", "moli.exe"]
+        };
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join("moli");
-                if candidate.exists() {
-                    return Ok(candidate);
+                for name in names {
+                    let candidate = dir.join(name);
+                    if candidate.exists() {
+                        return Ok(candidate);
+                    }
+                }
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                for name in names {
+                    let candidate = dir.join(name);
+                    if candidate.exists() {
+                        return Ok(candidate);
+                    }
                 }
             }
         }
         if let Some(home) = dirs::home_dir() {
-            for rel in &[".local/bin/moli", ".cargo/bin/moli"] {
-                let candidate = home.join(rel);
-                if candidate.exists() {
-                    return Ok(candidate);
+            for dir in [".local/bin", ".cargo/bin"] {
+                for name in names {
+                    let candidate = home.join(dir).join(name);
+                    if candidate.exists() {
+                        return Ok(candidate);
+                    }
                 }
             }
         }
