@@ -78,7 +78,7 @@ tar -czf cfsolve-linux-x86_64.tar.gz -C pkg cfsolve
 gh release upload cfsolve-latest cfsolve-linux-x86_64.tar.gz --clobber
 ```
 
-`.github/workflows/cfsolve.yml` builds Linux/macOS/Windows archives on demand.
+`.github/workflows/cfsolve.yml` builds Linux/Windows archives (macOS runners need paid minutes).
 Keep the release public so the installer works without authentication.
 
 ## Conventions
