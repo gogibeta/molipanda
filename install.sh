@@ -63,7 +63,20 @@ echo "==> Installed $INSTALL_DIR/molipanda"
 
 if [ "$WITH_MOLI" = 1 ] && ! command -v moli >/dev/null 2>&1 && [ ! -x "$INSTALL_DIR/moli" ]; then
   echo "==> Installing the Moli engine..."
-  curl -fsSL https://moli.sh/install.sh | bash || echo "note: install Moli manually from https://github.com/lexmount/moli"
+  MOLI_ASSET=""
+  case "$PLATFORM/$TARGET_ARCH" in
+    linux/x86_64)   MOLI_ASSET=moli-x86_64-unknown-linux-gnu.tar.gz ;;
+    linux/aarch64)  MOLI_ASSET=moli-aarch64-unknown-linux-gnu.tar.gz ;;
+    macos/x86_64)   MOLI_ASSET=moli-x86_64-apple-darwin.tar.gz ;;
+    macos/aarch64)  MOLI_ASSET=moli-aarch64-apple-darwin.tar.gz ;;
+  esac
+  if [ -n "$MOLI_ASSET" ] && curl -fsSL --retry 2 "https://github.com/lexmount/moli/releases/latest/download/$MOLI_ASSET" -o "$TMP/moli.tar.gz" \
+     && tar -xzf "$TMP/moli.tar.gz" -C "$TMP"; then
+    MOLI_BIN="$(find "$TMP" -type f -name moli -perm -u+x | head -n1)"
+    [ -n "$MOLI_BIN" ] && install -m 755 "$MOLI_BIN" "$INSTALL_DIR/moli"
+  fi
+  command -v moli >/dev/null 2>&1 || [ -x "$INSTALL_DIR/moli" ] || \
+    echo "note: install Moli manually from https://github.com/lexmount/moli/releases"
 fi
 
 if [ "$WITH_CFSOLVE" = 1 ]; then

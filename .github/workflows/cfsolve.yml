@@ -1,0 +1,54 @@
+name: cfsolve prebuilt
+
+# Builds the pure-Rust solver for every supported platform and attaches the
+# archives to the mutable `cfsolve-latest` release. Run after a profile refresh
+# or an upstream solver update; installers download these instead of building.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['cfsolve-*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    asset: cfsolve-linux-x86_64.tar.gz }
+          - { os: ubuntu-24.04-arm,  asset: cfsolve-linux-aarch64.tar.gz }
+          - { os: macos-14,          asset: cfsolve-macos-aarch64.tar.gz }
+          - { os: macos-13,          asset: cfsolve-macos-x86_64.tar.gz }
+          - { os: windows-latest,    asset: cfsolve-windows-x86_64.tar.gz }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build solver
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 60 https://github.com/chris124567/cfsolve /tmp/cfsolve
+          cd /tmp/cfsolve && git checkout 5f60522
+          mkdir -p vendor/btls-sys
+          [ -d vendor/btls-sys/build ] || {
+            curl -fsSL -o btls.crate https://static.crates.io/crates/btls-sys/btls-sys-0.5.6.crate
+            tar -xzf btls.crate && cp -r btls-sys-0.5.6/build vendor/btls-sys/build
+          }
+          [ -f vendor/wreq/src/tls/trust/identity.rs ] || {
+            curl -fsSL -o wreq.crate https://static.crates.io/crates/wreq/wreq-0.16.1.crate
+            tar -xzf wreq.crate && cp wreq-0.16.1/src/tls/trust/identity.rs vendor/wreq/src/tls/trust/identity.rs
+          }
+          cargo build --release --bin challenge
+          mkdir -p pkg/cfsolve && cp target/release/challenge* pkg/cfsolve/ && cp -r profiles pkg/cfsolve/
+          tar -czf "${{ matrix.asset }}" -C pkg cfsolve
+      - name: Upload asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view cfsolve-latest >/dev/null 2>&1 || \
+            gh release create cfsolve-latest --title "cfsolve prebuilt" --notes "Pure-Rust solver (upstream chris124567/cfsolve, MIT)."
+          gh release upload cfsolve-latest "${{ matrix.asset }}" --clobber

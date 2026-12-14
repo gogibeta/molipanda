@@ -77,10 +77,11 @@ molipanda setup --verify
 molipanda setup --install-cfsolve
 ```
 
-The solver build is a one-time, offline step (bash, git, Rust, CMake, nasm and a
-C compiler). Without it everything still works; challenges fall back to the
-native click path. Use `--no-cfsolve` to skip it, or `molipanda setup` to see
-what is installed.
+The installer downloads a prebuilt solver when one exists for the platform, so
+no toolchain is normally needed. If the download is unavailable it builds from
+source (bash, git, Rust, CMake, nasm, C compiler) once. Without it everything
+still works; challenges fall back to the native click path. Use `--no-cfsolve`
+to skip it, or `molipanda setup` to see what is installed.
 
 ```bash
 # Build from source instead

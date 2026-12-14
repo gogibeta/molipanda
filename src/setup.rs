@@ -102,7 +102,7 @@ pub async fn run(install: bool, do_verify: bool) -> Result<()> {
     }
 
     if state.moli.is_none() {
-        println!("  hint        install Moli: curl -fsSL https://moli.sh/install.sh | bash");
+        println!("  hint        install Moli: https://github.com/lexmount/moli/releases");
     }
     if do_verify {
         if !crate::cfsolve::available() {
