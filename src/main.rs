@@ -310,10 +310,13 @@ async fn main() -> Result<()> {
             println!("moli binary: {}", bin.display());
             let mut proc = MoliProcess::spawn(cli.browser.to_moli_config(0)).await?;
             let browser = BrowserController::connect(proc.http_base()).await?;
+            // about:blank does not always expose the Client Hints API; load a
+            // tiny document so the fingerprint checks reflect a real page.
+            let _ = browser.goto("https://example.com").await;
             let tabs = browser.list_tabs().await?;
             let wd = browser.eval("navigator.webdriver").await?;
             let ua_data = browser
-                .eval("navigator.userAgentData ? navigator.userAgentData.platform : null")
+                .eval("navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform")
                 .await?;
             let plugins = browser.eval("navigator.plugins.length").await?;
             let avail_diff = browser
