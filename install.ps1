@@ -44,7 +44,7 @@ try {
     }
     $Exe = Join-Path $InstallDir "molipanda.exe"
     if (Test-Path $Exe) {
-        Write-Host "==> Setting up the pure-Rust challenge solver (bash + cargo + cmake + nasm required)"
+        Write-Host "==> Setting up the pure-Rust challenge solver (prebuilt download)"
         $env:PATH = "$InstallDir;$env:PATH"
         & $Exe setup --install-cfsolve
         if ($LASTEXITCODE -ne 0) { Write-Host "note: run '$Exe setup --install-cfsolve' after installing the build tools" }
