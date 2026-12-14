@@ -721,7 +721,7 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
             // challenge that Moli's engine cannot complete. It is only started
             // now, after the native attempts have failed.
             if !sidecar_tried
-                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(true)
+                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(false)
             {
                 if let Ok(sr) = crate::sidecar::solve(&start_url, Duration::from_secs(28)).await {
                     if let Some(token) = sr.token.clone() {
@@ -803,7 +803,7 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
         if p.kind == "turnstile"
             && p.token.is_none()
             && !sidecar_tried
-            && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(true)
+            && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(false)
             && started.elapsed() > Duration::from_secs(4)
         {
             sidecar_tried = true;

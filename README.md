@@ -207,54 +207,56 @@ MoliPanda exposes Chrome DevTools-grade observability designed specifically for 
 ## Automatic Cloudflare / Turnstile Solver
 
 MoliPanda answers challenges instead of only pausing for a human. The solver is
-**on by default**, is **zero-cost on ordinary pages** (one cheap probe), and is
-**Rust-only** — it adds no Node/Runtime dependency and no measurable binary
-bloat. It is triggered from every page open (`goto`, `new_tab`, `reload`),
-`molipanda fetch`, `molipanda solve`, the agent loop, and the `solve_challenge`
-MCP tool.
+**on by default**, **zero-cost on ordinary pages** (one cheap probe), **Rust-only**,
+and now runs on a **patched Moli 1.1.32 engine**. No other browser engine is
+required. The legacy headed-Chromium sidecar is **off by default** and only runs
+when `MOLIPANDA_SIDECAR=1` is set explicitly.
 
-Two layers, in order:
+What the engine patch fixes (these were the real blockers behind the endless
+"Performing security verification" spinner):
 
-1. **Native, in-browser (Moli + CDP).** Detects Cloudflare Turnstile, Managed
-   Challenges, hCaptcha/reCAPTCHA checkboxes, FriendlyCaptcha, ALTCHA and CAP.
-   It enumerates frames with `Page.getFrameTree`, pierces **closed shadow roots**
-   with `DOM.describeNode(pierce:true)`, clicks the real checkbox node, then
-   reads `cf-turnstile-response`, `window.turnstile.getResponse()`,
-   `cf_clearance` (domain-matched, never a stale cookie from another site), or
-   the provider's own response field. Managed-challenge recovery re-navigates
-   once when `cf_clearance` is set but Cloudflare does not auto-redirect.
-2. **Headed-Chromium sidecar (only when needed).** Some Cloudflare challenges
-   complete a non-interactive proof that Moli's engine cannot finish, and some
-   Turnstile widgets never emit a token in Moli. After a short native grace the
-   solver launches a real Chrome/Chromium under `xvfb-run` (Linux) — or a normal
-   headed Chrome on Windows/macOS — reads the **token** and injects it into the
-   Moli page (tokens are site-key bound), or reads the real page after a Managed
-   Challenge. The sidecar is killed immediately afterwards. If no Chrome is
-   installed, the native solver is used alone.
+- **Trusted Types Worker sink.** Cloudflare's challenge calls
+  `new Worker(blobUrl)` under `require-trusted-types-for 'script'`. Moli rejected
+  the string with `This document requires 'TrustedScriptURL' assignment`.
+  The patched engine accepts it (`MOLI_DISABLE_TRUSTED_TYPES=1`, set by
+  MoliPanda automatically).
+- **Child-frame identity.** Moli's compile-time default is Windows; a Linux UA
+  produced a Linux UA with `navigator.platform = "Win32"` and
+  `userAgentData.platform = "Windows"` inside Cloudflare's iframe. The patched
+  engine derives platform / Client Hints from the configured UA, so the main
+  page and every cross-origin child frame agree.
+- **WebGL defaults.** Moli returned empty `UNMASKED_VENDOR_WEBGL` /
+  `UNMASKED_RENDERER_WEBGL` in child frames. The patched engine returns the real
+  Linux SwiftShader strings by default.
+
+The solver itself is `src/solver.rs`: it enumerates frames with
+`Page.getFrameTree`, pierces **closed shadow roots** with
+`DOM.describeNode(pierce:true)`, clicks the real checkbox node, then reads
+`cf-turnstile-response`, `window.turnstile.getResponse()`, a domain-matched
+`cf_clearance`, or the provider's own response field. Managed-challenge recovery
+re-navigates once when `cf_clearance` is set but Cloudflare does not redirect.
 
 ```bash
-# Explicitly solve a URL and print token / clearance / real page
+# explicit solve: token / clearance / recovered page
 molipanda solve https://2captcha.com/demo/cloudflare-turnstile --json
 molipanda solve https://basescan.org --timeout 30
 
-# Normal fetch auto-solves on page open
+# normal page opens auto-solve
 molipanda fetch https://basescan.org --dump markdown
 molipanda fetch https://bscscan.com --dump title
 
-# Disable it (HITL still works)
+# disable all solving (HITL still works)
 molipanda --no-auto-solve fetch https://basescan.org --dump title
 ```
 
-On a headless Linux box install the sidecar prerequisites once:
+The engine source and exact patch are documented in
+[`MOLI_ENGINE_PATCH.md`](MOLI_ENGINE_PATCH.md). Rebuild it with `cargo build
+--release -p moli` and install the produced `moli` next to `molipanda`.
 
-```bash
-sudo apt-get install -y chromium xvfb     # Debian/Ubuntu
-# or set MOLIPANDA_CHROME_BIN=/path/to/chrome
-```
-
-The sidecar keeps a persistent cookie profile at `~/.molipanda/sidecar-profile`
-so a second visit is faster. Set `MOLIPANDA_SIDECAR=0` to disable it, or
-`MOLIPANDA_SIDECAR_CLEAN=1` to clear the profile on the next launch.
+Optional legacy fallback (not used by default): set `MOLIPANDA_SIDECAR=1` to let
+a headed Chrome/Chromium obtain a Turnstile token or read a real page when Moli
+still cannot finish a specific challenge. The default install never needs
+Chromium.
 ## Human-in-the-Loop (HITL) Challenge Handoff
 
 When an autonomous run hits a verification or CAPTCHA screen (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry):

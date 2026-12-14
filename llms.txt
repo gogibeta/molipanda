@@ -22,7 +22,7 @@
   - `network_body`: On-demand bounded response body (up to 16 KB for captured `mp_*` XHR/Fetch requests, or CDP `Network.getResponseBody`).
   - `performance_metrics`: DCL, Load, FP, FCP, DOM node count, resource count, JS heap MB.
   - `clear_devtools`: Reset Console and Network buffers.
-- **Automatic Cloudflare / Turnstile Solver**: solves challenges on page open (goto/new_tab/reload/fetch/agent) with a native CDP click + token/`cf_clearance` path; when Moli's engine cannot finish a non-interactive proof it falls back to a headed Chrome/Chromium sidecar that returns the token (injected into the page) or the real page. Zero cost on ordinary pages; `--no-auto-solve`, `MOLIPANDA_SIDECAR=0` disable it.
+- **Automatic Cloudflare / Turnstile Solver**: solves challenges on page open (goto/new_tab/reload/fetch/agent) with a native CDP click + token/`cf_clearance` path on a patched Moli 1.1.32 engine (Trusted Types Worker sink, child-frame platform/Client Hints, WebGL defaults). No other engine is used by default. An optional headed Chrome/Chromium sidecar is off unless `MOLIPANDA_SIDECAR=1`. Zero cost on ordinary pages; `--no-auto-solve` disables it.
 - **Human-in-the-Loop (HITL) Challenge Handoff**:
   - `detect_challenge`: Identifies verification/CAPTCHA screens (Cloudflare Turnstile, reCAPTCHA, hCaptcha, DataDome, PerimeterX, Akamai, Google Sorry) and Turnstile token state.
   - `wait_for_challenge_clear`: Pauses until the human completes verification in the Headed UI (auto-polls every 1s–1.2s) or clicks **I've Solved It — Resume** (`resume_agent`). Auto-saves cookies if `MOLIPANDA_COOKIE_JAR` is set.

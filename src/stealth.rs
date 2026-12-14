@@ -60,15 +60,18 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     // Chrome 156, which Cloudflare treats as suspicious) with the current 154
     // set that matches the User-Agent.
     if (true) {
+      // Real Chrome's greased brand uses a colon (Not:A-Brand), not a hyphen.
+      // Cloudflare validates this list; a malformed brand can leave the
+      // non-interactive Turnstile proof spinning forever.
       const brands = [
+        { brand: 'Not:A-Brand', version: '99' },
         { brand: 'Chromium', version: '154' },
-        { brand: 'Google Chrome', version: '154' },
-        { brand: 'Not-A.Brand', version: '99' }
+        { brand: 'Google Chrome', version: '154' }
       ];
       const fullVersionList = [
+        { brand: 'Not:A-Brand', version: '99.0.0.0' },
         { brand: 'Chromium', version: '154.0.0.0' },
-        { brand: 'Google Chrome', version: '154.0.0.0' },
-        { brand: 'Not-A.Brand', version: '99.0.0.0' }
+        { brand: 'Google Chrome', version: '154.0.0.0' }
       ];
       const uaData = {
         brands,
@@ -225,6 +228,44 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
       try { window.chrome.runtime = {}; } catch (_) {
         Object.defineProperty(window.chrome, 'runtime', { value: {}, configurable: true });
       }
+    }
+  } catch (_) {}
+
+  // 7b. Trusted Types compatibility. Cloudflare's challenge page requires a
+  // TrustedScriptURL for the Worker constructor. Moli's Trusted Types sink
+  // rejects a plain string (and the page's policy object is not recognized),
+  // which stops the non-interactive proof at a spinner. A default policy plus
+  // a Worker wrapper makes the same call Chrome accepts.
+  try {
+    if (window.trustedTypes && window.Worker) {
+      const getPolicy = () => {
+        try { if (trustedTypes.defaultPolicy) return trustedTypes.defaultPolicy; } catch (_) {}
+        try {
+          return trustedTypes.createPolicy('default', {
+            createHTML: (s) => s,
+            createScript: (s) => s,
+            createScriptURL: (s) => s,
+            createURL: (s) => s
+          });
+        } catch (_) { return null; }
+      };
+      const wrapWorkerArg = (arg) => {
+        try {
+          if (!trustedTypes || typeof arg !== 'string') return arg;
+          const p = getPolicy();
+          return p ? p.createScriptURL(arg) : arg;
+        } catch (_) { return arg; }
+      };
+      const NativeWorker = window.Worker;
+      const WrappedWorker = new Proxy(NativeWorker, {
+        construct(target, args, newTarget) {
+          if (args.length > 0) args[0] = wrapWorkerArg(args[0]);
+          return Reflect.construct(target, args, newTarget);
+        }
+      });
+      Object.defineProperty(window, 'Worker', {
+        value: WrappedWorker, configurable: true, writable: true
+      });
     }
   } catch (_) {}
 

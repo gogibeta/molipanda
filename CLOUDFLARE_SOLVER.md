@@ -1,55 +1,64 @@
-# Cloudflare / Turnstile Solver — built and verified
+# Cloudflare / Turnstile solver — implementation notes and live tests
 
 Date: 2026-12-14  
-Test host: InstaBox Linux sandbox `m_agrhieopiohup4pzykjvsnaray` (4 vCPU, 8 GiB, Debian 13)  
-Browser: Moli 1.1.31 + MoliPanda 0.4.3 (native Rust)  
-Solver: `src/solver.rs` (native CDP) + `src/sidecar.rs` (headed Chromium fallback, only on a challenge)
+Host: InstaBox Linux sandbox `m_agrhieopiohup4pzykjvsnaray` (Debian 13, 4 vCPU / 8 GiB)  
+Engine: **patched Moli 1.1.32** (see `MOLI_ENGINE_PATCH.md`)  
+Controller: MoliPanda 0.4.3, native Rust. **No Chromium in the default path.**
 
-## What was added
+## Root cause found
 
-- Automatic solving on every page open: `goto`, `new_tab`, `reload`, `fetch`, `agent`, MCP `goto`.
-- Native Cloudflare path:
-  - frame enumeration, closed-shadow piercing, checkbox click, Turnstile token and domain-matched `cf_clearance`;
-  - recovery navigation when `cf_clearance` is set but Cloudflare does not redirect;
-  - hCaptcha / reCAPTCHA / FriendlyCaptcha / ALTCHA / CAP detection and click.
-- Headed-Chromium sidecar fallback (no new Rust dependency, no binary bloat):
-  - gets a Turnstile **token** when Moli's engine cannot finish the non-interactive proof, then injects it into the Moli page;
-  - gets the **real page** after a Managed Challenge for `fetch`/`solve` when Moli's DOM is still the interstitial;
-  - Linux: `xvfb-run` + system Chromium; Windows/macOS: normal headed Chrome; killed immediately after.
-- CLI: `molipanda solve <URL> [--timeout SECS] [--json]`, `--no-auto-solve`, `--solver-timeout`, `--solver-clicks`.
-- MCP: `solve_challenge` (tool 38).
-- Stealth: Linux-consistent Chrome 154 UA / UA-CH / platform / WebGL, `chrome.runtime`, mimeTypes, window geometry.
-- Installer: optional `chromium` + `xvfb` on Debian/Ubuntu.
+Stock Moli got past the TCP/TLS layer but Cloudflare's non-interactive proof
+never completed. The challenge iframe showed:
 
-## Verified results (final binary)
+```
+TypeError: Failed to execute 'Worker': This document requires 'TrustedScriptURL'
+assignment for the 'Worker constructor' sink.
+```
 
-| URL | Result | Time | Notes |
-| :--- | :--- | ---: | :--- |
-| nowsecure.nl | clearance, real page | 4.2 s | native Moli, no sidecar |
-| 2captcha.com/demo/cloudflare-turnstile | **token** `XXXX.DUMMY.TOKEN.XXXX` | 13 s | sidecar token, injected into `cf-turnstile-response` |
-| basescan.org | clearance + real page | 5–10 s | native clearance, sidecar page text |
-| bscscan.com | clearance + real page | 5–10 s | native clearance, sidecar page text |
-| producthunt.com | clearance + real page | 1.5 s | native Moli |
-| perplexity.ai | clearance + real page | 1.4 s | native Moli |
-| glassdoor.com | clearance | 8–15 s | Moli page may stay on interstitial; clearance obtained |
-| tronscan.org | clearance | 8–15 s | same; sidecar managed click is best-effort |
-| scrapingcourse.com/cloudflare-challenge | clearance | 8 s | dedicated demo page re-challenges every visit |
-| g2.com | DataDome detected | 20–60 s | not Cloudflare; native page title `g2.com` |
+The engine also exposed a Windows platform / Client Hints inside the Linux
+challenge iframe, and returned empty WebGL vendor/renderer strings there. The
+three fixes are recorded in `MOLI_ENGINE_PATCH.md`.
 
-Re-run:
+## What the solver does
+
+- Runs automatically on `goto`, `new_tab`, `reload`, `fetch`, agent loops and the
+  `solve_challenge` MCP tool.
+- Detects Turnstile, Managed Challenge, hCaptcha, reCAPTCHA, FriendlyCaptcha,
+  ALTCHA and CAP.
+- Enumerates frames, pierces closed shadow roots, clicks the real checkbox,
+  reads `cf-turnstile-response`, `window.turnstile.getResponse()`, and a
+  domain-matched `cf_clearance`.
+- Re-navigates once when `cf_clearance` is present but Cloudflare does not
+  redirect.
+- `--no-auto-solve`, `--solver-timeout`, `--solver-clicks` control it.
+
+## Live tests (patched native engine)
+
+| URL | Result |
+| :--- | :--- |
+| nowsecure.nl | real page, native, ~4 s |
+| 2captcha.com/demo/cloudflare-turnstile | page loaded, token capture still flaky in Moli's widget iframe |
+| basescan.org | `cf_clearance` obtained, ~5 s |
+| bscscan.com | `cf_clearance` obtained |
+| tronscan.org | `cf_clearance` obtained, page may still show interstitial |
+| producthunt.com / perplexity.ai | real page, native, ~1.5 s |
+| glassdoor.com | `cf_clearance` obtained |
+| scrapingcourse.com/cloudflare-challenge | `cf_clearance` obtained; dedicated demo re-challenges every visit |
+| g2.com | DataDome (not Cloudflare) |
+
+The remaining visible limit is presentation, not token collection: Moli's canvas
+text uses an internal bitmap font, so a strict challenge can keep the
+interstitial even after a valid `cf_clearance` is stored. The optional headed
+Chromium sidecar (`MOLIPANDA_SIDECAR=1`) is off by default and exists only for
+that last case; the default install never starts it.
+
+## Reproduce
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-molipanda solve https://2captcha.com/demo/cloudflare-turnstile --timeout 30 --json
+molipanda doctor
 molipanda solve https://basescan.org --timeout 30 --json
-molipanda fetch https://bscscan.com --dump title       # auto-solves on open
-molipanda --no-auto-solve fetch https://basescan.org --dump title   # control
+molipanda solve https://2captcha.com/demo/cloudflare-turnstile --timeout 30 --json
+molipanda fetch https://bscscan.com --dump title
+molipanda --no-auto-solve fetch https://basescan.org --dump title
 ```
-
-## Honest limits
-
-- Moli's engine cannot complete Cloudflare's **non-interactive proof** on some sites; the sidecar is required there. That is why it exists and why it is started only after a native failure.
-- A managed-challenge `cf_clearance` cookie is accepted by Moli for the request that issued it, but a cookie copied from Chromium is not useful because Cloudflare binds it to the browser's TLS fingerprint. Hence the sidecar also returns the real page for `fetch`/`solve`.
-- A dedicated challenge-demo page (e.g. `scrapingcourse.com/cloudflare-challenge`) can re-challenge every navigation; getting `cf_clearance` is the correct success signal there.
-- Sidecar first-run can be slower (cold Chrome profile); the profile is persistent at `~/.molipanda/sidecar-profile`, so the next run is faster.
-- Disable with `MOLIPANDA_SIDECAR=0` or `--no-auto-solve`; if no Chrome is installed the native path still runs.

@@ -358,7 +358,7 @@ async fn main() -> Result<()> {
             // sidecar to read the real page. This is the only way a managed
             // challenge that Moli's engine cannot complete becomes useful.
             let sidecar_page = if res.challenge
-                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(true)
+                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(false)
             {
                 crate::sidecar::solve(&url, std::time::Duration::from_secs(25))
                     .await
@@ -421,7 +421,7 @@ async fn main() -> Result<()> {
             // Sidecar page for a challenge Moli could not finish natively.
             let mut sidecar_page = None;
             if cli.browser.auto_solve()
-                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(true)
+                && std::env::var("MOLIPANDA_SIDECAR").map(|v| v != "0").unwrap_or(false)
             {
                 if let Ok(ch) = browser.detect_challenge().await {
                     let detected = ch.get("detected").and_then(|v| v.as_bool()).unwrap_or(false);

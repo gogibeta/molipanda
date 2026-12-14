@@ -184,6 +184,10 @@ impl MoliProcess {
             stealth_script_path = Some(tmp_path);
         }
 
+        // Moli's Trusted Types sink rejects the plain string that Cloudflare's
+        // challenge passes to new Worker(blobUrl), so the non-interactive proof
+        // never runs. The patched Moli accepts it; set the flag defensively too.
+        cmd.env("MOLI_DISABLE_TRUSTED_TYPES", "1");
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
