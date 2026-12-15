@@ -831,6 +831,31 @@ async fn collect_result(browser: &BrowserController, opts: &SolveOptions) -> Sol
             clearance_at = None;
         }
 
+        // v0.6.0: Fast-fail on hCaptcha / reCAPTCHA image-grid challenges when no paid API
+        // key is configured instead of burning 30-45s clicking 8 times.
+        if matches!(p.kind.as_str(), "hcaptcha" | "recaptcha" | "google_sorry")
+            && !crate::captcha_api::enabled()
+            && (clicks >= 2 || started.elapsed() > Duration::from_secs(8))
+        {
+            return SolveResult {
+                solved: false,
+                result: "unsupported_image_captcha".to_string(),
+                captcha: p.kind.clone(),
+                token: None,
+                clearance: p.clearance,
+                challenge: p.challenge,
+                kind: p.kind,
+                clicks,
+                duration_ms: started.elapsed().as_millis(),
+                url: p.url,
+                title: p.title,
+                error: Some(
+                    "Interactive image captcha requires MOLIPANDA_CAPTCHA_KEY or headed human takeover"
+                        .to_string(),
+                ),
+            };
+        }
+
         // An embedded widget that never renders is not worth the whole timeout.
         if p.kind == "turnstile" && !p.rendered && started.elapsed() > opts.render_grace {
             return SolveResult {

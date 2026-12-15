@@ -137,6 +137,18 @@ struct BrowserOpts {
     /// Enable kiosk fullscreen mode on Tier 3 Media Browser (when using --xvfb or --native-window)
     #[arg(long, global = true)]
     kiosk: bool,
+
+    /// Navigation wait strategy: domcontentloaded (fast default), load, networkidle, or commit
+    #[arg(long, global = true, env = "MOLIPANDA_WAIT_UNTIL", default_value = "domcontentloaded")]
+    wait_until: String,
+
+    /// Block common analytics/ad trackers via CDP Network.setBlockedURLs
+    #[arg(long, global = true, env = "MOLIPANDA_BLOCK_TRACKERS")]
+    block_trackers: bool,
+
+    /// Override browser timezone via CDP Emulation.setTimezoneOverride (e.g. America/New_York)
+    #[arg(long, global = true, env = "MOLIPANDA_TIMEZONE")]
+    timezone: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -416,6 +428,13 @@ async fn main() -> Result<()> {
     let auto_solve = cli.browser.auto_solve()
         && !matches!(cli.command, Commands::Agent { .. } | Commands::Mcp { .. } | Commands::Serve { .. });
     std::env::set_var("MOLIPANDA_AUTO_SOLVE", if auto_solve { "1" } else { "0" });
+    std::env::set_var("MOLIPANDA_WAIT_UNTIL", &cli.browser.wait_until);
+    if cli.browser.block_trackers {
+        std::env::set_var("MOLIPANDA_BLOCK_TRACKERS", "1");
+    }
+    if let Some(ref tz) = cli.browser.timezone {
+        std::env::set_var("MOLIPANDA_TIMEZONE", tz);
+    }
     std::env::set_var(
         "MOLIPANDA_SOLVER_TIMEOUT_SECS",
         cli.browser.solver_timeout.max(5).to_string(),
@@ -769,8 +788,19 @@ async fn main() -> Result<()> {
                     let info = mgr.start(mode, &url, output.as_deref(), &quality).await?;
                     println!("{}", serde_json::to_string_pretty(&info)?);
                     eprintln!("Tier 2 stream '{}' running (Ctrl+C to stop)...", info.id);
-                    tokio::signal::ctrl_c().await?;
-                    let _ = mgr.stop(Some(&info.id)).await;
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {
+                            let _ = mgr.stop(Some(&info.id)).await;
+                        }
+                        st = mgr.wait_exit(&info.id) => {
+                            if let Some(status) = st {
+                                if !status.success() {
+                                    anyhow::bail!("Tier 2 stream '{}' exited with status {}", info.id, status);
+                                }
+                            }
+                            eprintln!("Tier 2 stream '{}' finished cleanly.", info.id);
+                        }
+                    }
                 }
                 other => {
                     anyhow::bail!("Unknown stream action '{}'. Use: inspect, play, record, or relay.", other);

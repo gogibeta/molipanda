@@ -37,12 +37,28 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     Function.prototype.toString = patchedToString;
   } catch (_) {}
 
-  // 1. Suppress navigator.webdriver
+  // 1. Suppress navigator.webdriver cleanly with Chrome-native enumerable descriptor
   try {
-    Object.defineProperty(Navigator.prototype, 'webdriver', {
-      get: maskFn(() => false, 'get webdriver'),
-      configurable: true,
-    });
+    if ('webdriver' in navigator) {
+      try { delete navigator.webdriver; } catch (_) {}
+    }
+    const desc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
+    if (!desc || navigator.webdriver !== false) {
+      Object.defineProperty(Navigator.prototype, 'webdriver', {
+        get: maskFn(() => false, 'get webdriver'),
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  } catch (_) {}
+
+  // 1b. Remove desktop ontouchstart contradiction when maxTouchPoints === 0
+  try {
+    if ((navigator.maxTouchPoints || 0) === 0) {
+      try { delete window.ontouchstart; } catch (_) {}
+      try { if (typeof Document !== 'undefined') delete Document.prototype.ontouchstart; } catch (_) {}
+      try { if (typeof HTMLElement !== 'undefined') delete HTMLElement.prototype.ontouchstart; } catch (_) {}
+    }
   } catch (_) {}
 
   // 2. navigator.platform and userAgentData must agree with the User-Agent
@@ -51,6 +67,7 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
   try {
     Object.defineProperty(Navigator.prototype, 'platform', {
       get: maskFn(() => PLATFORM_STR, 'get platform'),
+      enumerable: true,
       configurable: true,
     });
   } catch (_) {}
@@ -126,10 +143,12 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
   } catch (_) {}
 
   // 4. WebGL UNMASKED_VENDOR_WEBGL / UNMASKED_RENDERER_WEBGL spoofing
+  // v0.6.0: Never report SwiftShader on Linux (instant CreepJS headless flag);
+  // present a realistic Mesa Intel UHD Graphics 630 Linux renderer instead.
   try {
-    const VENDOR = IS_LINUX ? 'Google Inc. (Google)' : 'Google Inc. (Intel)';
+    const VENDOR = 'Google Inc. (Intel)';
     const RENDERER = IS_LINUX
-      ? 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)'
+      ? 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)'
       : 'ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E9B) Direct3D11 vs_5_0 ps_5_0, D3D11)';
     const patchWebGL = (proto) => {
       if (!proto || !proto.getParameter) return;
@@ -161,14 +180,20 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
   } catch (_) {}
 
-  // 5. Realistic screen.availHeight (account for Windows taskbar)
+  // 5. Realistic screen.availHeight without EVER creating innerHeight > outerHeight
   try {
-    if (window.screen && window.screen.height > 100 && window.screen.availHeight === window.screen.height) {
-      const targetAvail = window.screen.height - (IS_LINUX ? 27 : 40);
-      Object.defineProperty(Screen.prototype, 'availHeight', {
-        get: maskFn(() => targetAvail, 'get availHeight'),
-        configurable: true,
-      });
+    if (window.screen && window.screen.height > 100) {
+      const bar = IS_LINUX ? 27 : 40;
+      const curInner = window.innerHeight || 0;
+      // Only subtract taskbar when innerHeight already fits comfortably inside availHeight
+      if (window.screen.availHeight === window.screen.height && curInner <= window.screen.height - bar) {
+        const targetAvail = window.screen.height - bar;
+        Object.defineProperty(Screen.prototype, 'availHeight', {
+          get: maskFn(() => targetAvail, 'get availHeight'),
+          enumerable: true,
+          configurable: true,
+        });
+      }
     }
   } catch (_) {}
 
@@ -289,11 +314,14 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     }
   } catch (_) {}
 
-  // 8c. Window geometry consistent with the taskbar-adjusted screen.
+  // 8c. Guarantee invariant: screen.height >= screen.availHeight >= outerHeight >= innerHeight
   try {
-    if (window.outerHeight === window.screen.height) {
+    const curInner = window.innerHeight || 0;
+    const targetOuter = Math.max(curInner, Math.min(window.outerHeight || curInner, window.screen.availHeight || curInner));
+    if (window.outerHeight < curInner || (window.outerHeight === window.screen.height && targetOuter >= curInner)) {
       Object.defineProperty(window, 'outerHeight', {
-        get: maskFn(() => window.screen.availHeight, 'get outerHeight'),
+        get: maskFn(() => Math.max(window.innerHeight || 0, targetOuter), 'get outerHeight'),
+        enumerable: true,
         configurable: true,
       });
     }

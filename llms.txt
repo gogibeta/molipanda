@@ -1,4 +1,4 @@
-# MoliPanda (`v0.5.0`) — Complete LLM & AI Agent Reference
+# MoliPanda (`v0.6.0`) — Complete LLM & AI Agent Reference
 
 > MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
 
@@ -175,3 +175,12 @@ MoliPanda is a 100% pure-Rust multi-tier browser controller (zero Node.js, zero 
   - `stream_status`: list active Tier 2 workers and installed tools (`yt-dlp`, `ffmpeg`, `mpv`)
 - Architecture & Update Guides:
   - `updates/README.md`, `updates/ARCHITECTURE.md`, `updates/v0.5.0-hybrid-engine.md`, `updates/STREAMING_AND_MEET_GUIDE.md`, `updates/v0.4.7-opencode-rakazo.md`
+
+## v0.6.0 Performance, RAM Auto-Reclaim & Stealth Flags
+
+- `--wait-until <domcontentloaded|load|networkidle|commit>` (`MOLIPANDA_WAIT_UNTIL`, default `domcontentloaded`): Fast Playwright-parity navigation readiness.
+- `--block-trackers` (`MOLIPANDA_BLOCK_TRACKERS=1`): Blocks common analytics/ad domains via CDP `Network.setBlockedURLs`.
+- `--timezone <IANA>` (`MOLIPANDA_TIMEZONE`): Overrides browser timezone via CDP `Emulation.setTimezoneOverride`.
+- `MOLIPANDA_MEDIA_KEEP_ALIVE=1`: Keep Tier 3 Chromium alive across non-media navigations (default `0` auto-demotes back to Tier 1 Moli and reclaims Chromium RAM).
+- `solve_challenge`: Redacts raw tokens by default (`token_present`, `token_len`); pass `include_token: true` to return the raw token.
+- `wait`: Accepts both `ms` and `timeout_ms`.

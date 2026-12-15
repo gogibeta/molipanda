@@ -144,17 +144,41 @@ pub const MOLI_INCOMPATIBILITY_PROBE_JS: &str = r#"(function() {
     }
   }
 
+  // Only flag video decode failure on an actively playing video or a large primary
+  // player that errored/stalled — never on paused SERP preview thumbnails (e.g. Google).
   const videos = Array.from(document.querySelectorAll('video'));
-  const hasRealVideo = videos.some(v =>
-    (v.src && v.src.length > 0) ||
-    v.querySelector('source') !== null ||
-    v.readyState > 0 ||
-    v.autoplay
-  );
-  if (hasRealVideo) {
-    const anyDecoded = videos.some(v => (v.videoWidth || 0) > 0 && (v.currentTime || 0) > 0);
-    if (!anyDecoded) {
-      return { needs_fallback: true, reason: 'video_decode_unavailable_in_moli' };
+  const brokenPrimaryVideo = videos.some(v => {
+    const hasSrc = (v.src && v.src.length > 0) || v.querySelector('source') !== null || v.readyState > 0;
+    if (!hasSrc) return false;
+    const rect = v.getBoundingClientRect ? v.getBoundingClientRect() : { width: 0, height: 0 };
+    const isLarge = rect.width >= 300 && rect.height >= 180;
+    const isActivelyPlaying = !v.paused && !v.ended && v.readyState >= 1;
+    const decoded = (v.videoWidth || 0) > 0 && (v.currentTime || 0) > 0;
+    if (decoded) return false;
+    if (v.error && isLarge) return true;
+    if (isActivelyPlaying && (v.videoWidth || 0) === 0) return true;
+    if (isLarge && v.autoplay && !v.paused && (v.videoWidth || 0) === 0) return true;
+    return false;
+  });
+  if (brokenPrimaryVideo) {
+    return { needs_fallback: true, reason: 'video_decode_unavailable_in_moli' };
+  }
+
+  // Reactive WAF / Akamai / empty hydrated SPA fallback (e.g. eBay 206B block, Target blank shell)
+  const trimmedTxt = txt.trim();
+  if (trimmedTxt.length < 260) {
+    const wafHit =
+      (combined.includes('access denied') && combined.includes('reference #')) ||
+      combined.includes('pardon our interruption') ||
+      combined.includes('edgesuite.net') ||
+      combined.includes('you do not have permission to access');
+    if (wafHit) {
+      return { needs_fallback: true, reason: 'waf_block_in_moli' };
+    }
+    const semanticCount = document.querySelectorAll('a,p,h1,h2,h3,article,main').length;
+    const scriptCount = document.scripts ? document.scripts.length : 0;
+    if (trimmedTxt.length < 40 && semanticCount === 0 && scriptCount >= 3 && location.href.startsWith('http')) {
+      return { needs_fallback: true, reason: 'empty_spa_shell_in_moli' };
     }
   }
 
@@ -234,7 +258,12 @@ impl EngineRouter {
             (g.mode, g.active)
         };
 
-        // 1. Proactive routing: in `Auto` mode, route media/WebRTC/streaming URLs straight to Tier 3
+        // 1. Proactive routing:
+        //    (a) In `Auto` mode on Tier 1 Moli, route media/WebRTC/streaming URLs straight to Tier 3.
+        //    (b) In `Auto` mode on Tier 3 Media, automatically demote back to Tier 1 Moli when
+        //        navigating to a normal non-media URL, shutting down Chromium to reclaim ~400-800 MB RAM
+        //        (unless MOLIPANDA_MEDIA_KEEP_ALIVE=1 is set).
+        let mut auto_demoted: Option<Value> = None;
         if mode == EngineMode::Auto && active == ActiveTier::Moli {
             if let Some(reason) = classify_media_url(url) {
                 if MediaBrowserProcess::find_binary(self.inner.lock().await.media_cfg.chrome_bin.as_ref()).is_some() {
@@ -248,6 +277,20 @@ impl EngineRouter {
                     }
                     return Ok(nav);
                 }
+            }
+        } else if mode == EngineMode::Auto
+            && active == ActiveTier::Media
+            && !url.starts_with("about:")
+            && classify_media_url(url).is_none()
+        {
+            let keep_alive = std::env::var("MOLIPANDA_MEDIA_KEEP_ALIVE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if let Ok(demote_info) = self
+                .switch_to_moli_with_reason(ctrl, !keep_alive, Some(url), "auto_demote_non_media_url")
+                .await
+            {
+                auto_demoted = Some(demote_info);
             }
         }
 
@@ -291,6 +334,9 @@ impl EngineRouter {
                 };
                 if let Some(obj) = nav.as_object_mut() {
                     obj.insert("engine".into(), json!(tier_name));
+                    if let Some(demote) = auto_demoted {
+                        obj.insert("demoted".into(), demote);
+                    }
                 }
                 Ok(nav)
             }
@@ -382,6 +428,17 @@ impl EngineRouter {
         ctrl: &BrowserController,
         shutdown_media: bool,
     ) -> Result<Value> {
+        self.switch_to_moli_with_reason(ctrl, shutdown_media, None, "manual_switch_to_moli")
+            .await
+    }
+
+    pub async fn switch_to_moli_with_reason(
+        &self,
+        ctrl: &BrowserController,
+        shutdown_media: bool,
+        target_url: Option<&str>,
+        reason: &str,
+    ) -> Result<Value> {
         let saved_cookies = ctrl.get_cookies().await.ok();
 
         let (moli_base, prev_tier, media_stopped) = {
@@ -403,8 +460,8 @@ impl EngineRouter {
             g.history.push(FallbackEvent {
                 from: prev,
                 to: ActiveTier::Moli,
-                url: String::new(),
-                reason: "manual_switch_to_moli".to_string(),
+                url: target_url.unwrap_or("").to_string(),
+                reason: reason.to_string(),
             });
             (base, prev, stopped)
         };
@@ -430,6 +487,7 @@ impl EngineRouter {
             "switched": true,
             "from": prev_tier,
             "to": "moli",
+            "reason": reason,
             "media_browser_stopped": media_stopped,
             "migrated_cookies": migrated_cookies
         }))
@@ -511,5 +569,13 @@ mod tests {
         assert_eq!(EngineMode::parse("moli"), EngineMode::Moli);
         assert_eq!(EngineMode::parse("media"), EngineMode::Media);
         assert_eq!(EngineMode::parse("chromium"), EngineMode::Media);
+    }
+
+    #[test]
+    fn google_serp_not_classified_as_media_and_probe_is_tightened() {
+        assert!(classify_media_url("https://www.google.com/search?q=rust+browser").is_none());
+        assert!(MOLI_INCOMPATIBILITY_PROBE_JS.contains("isActivelyPlaying"));
+        assert!(MOLI_INCOMPATIBILITY_PROBE_JS.contains("waf_block_in_moli"));
+        assert!(MOLI_INCOMPATIBILITY_PROBE_JS.contains("empty_spa_shell_in_moli"));
     }
 }

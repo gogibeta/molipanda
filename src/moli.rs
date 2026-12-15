@@ -135,17 +135,16 @@ impl MoliProcess {
             .arg("--log-level")
             .arg("warn");
 
-        // Realtime layout is required for cross-origin challenge frames: in
-        // lazy mode Cloudflare's shadow-DOM iframe has a 0x0 layout box and its
-        // Turnstile widget never emits a token. Opt out with MOLIPANDA_REALTIME=0
-        // (or force lazy with MOLIPANDA_LAZY=1).
-        let realtime = !std::env::var("MOLIPANDA_LAZY")
+        // v0.6.0: Headless Moli defaults to ultra-lean `--lazy` mode (no eager image/font
+        // downloads) for fast navigation and minimal RAM. Pass `--headed`, `--resources`,
+        // or `MOLIPANDA_REALTIME=1` when full realtime layout/resource loading is needed.
+        let force_lazy = std::env::var("MOLIPANDA_LAZY")
             .map(|v| v != "0")
-            .unwrap_or(false)
-            && (cfg.headed
-                || std::env::var("MOLIPANDA_REALTIME")
-                    .map(|v| v != "0")
-                    .unwrap_or(true));
+            .unwrap_or(false);
+        let explicit_realtime = std::env::var("MOLIPANDA_REALTIME")
+            .map(|v| v != "0")
+            .unwrap_or(false);
+        let realtime = !force_lazy && (cfg.headed || cfg.load_resources || explicit_realtime);
         if realtime {
             cmd.arg("--realtime")
                 .arg("--resource")

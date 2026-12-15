@@ -91,7 +91,7 @@ impl StreamManager {
     /// Resolve video/audio metadata & direct stream URLs with zero browser overhead.
     pub async fn inspect(url: &str, quality: &str) -> Result<StreamInspectResult> {
         if Self::is_direct_media_url(url) {
-            return Ok(StreamInspectResult {
+            let mut res = StreamInspectResult {
                 url: url.to_string(),
                 title: None,
                 duration_secs: None,
@@ -101,7 +101,64 @@ impl StreamManager {
                 acodec: None,
                 direct_urls: vec![url.to_string()],
                 extractor: "direct".to_string(),
-            });
+            };
+            // v0.6.0: Probe direct media URLs with ffprobe when installed
+            if let Some(ffprobe) = find_bin(&["ffprobe", "ffprobe.exe"]) {
+                let probe_fut = Command::new(&ffprobe)
+                    .args([
+                        "-v", "quiet",
+                        "-print_format", "json",
+                        "-show_format",
+                        "-show_streams",
+                        url,
+                    ])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output();
+                if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(8), probe_fut).await {
+                    if out.status.success() {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
+                            res.extractor = "ffprobe".to_string();
+                            if let Some(dur) = v
+                                .get("format")
+                                .and_then(|f| f.get("duration"))
+                                .and_then(|d| d.as_str())
+                                .and_then(|s| s.parse::<f64>().ok())
+                            {
+                                res.duration_secs = Some(dur);
+                            }
+                            if let Some(title) = v
+                                .get("format")
+                                .and_then(|f| f.get("tags"))
+                                .and_then(|t| t.get("title"))
+                                .and_then(|s| s.as_str())
+                            {
+                                res.title = Some(title.to_string());
+                            }
+                            if let Some(streams) = v.get("streams").and_then(|s| s.as_array()) {
+                                for st in streams {
+                                    match st.get("codec_type").and_then(|c| c.as_str()) {
+                                        Some("video") if res.vcodec.is_none() => {
+                                            res.vcodec = st.get("codec_name").and_then(|c| c.as_str()).map(|s| s.to_string());
+                                            if let (Some(w), Some(h)) = (
+                                                st.get("width").and_then(|x| x.as_u64()),
+                                                st.get("height").and_then(|x| x.as_u64()),
+                                            ) {
+                                                res.resolution = Some(format!("{}x{}", w, h));
+                                            }
+                                        }
+                                        Some("audio") if res.acodec.is_none() => {
+                                            res.acodec = st.get("codec_name").and_then(|c| c.as_str()).map(|s| s.to_string());
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(res);
         }
 
         let ytdlp = find_bin(&["yt-dlp", "yt-dlp.exe"]).ok_or_else(|| {
@@ -171,7 +228,7 @@ impl StreamManager {
         let mode_l = mode.to_lowercase();
         let id = format!("stream_{}", &uuid::Uuid::new_v4().to_string()[..8]);
 
-        let child = match mode_l.as_str() {
+        let mut child = match mode_l.as_str() {
             "play" => {
                 let mpv = find_bin(&["mpv", "mpv.exe"]).ok_or_else(|| {
                     anyhow!(
@@ -185,7 +242,7 @@ impl StreamManager {
                     .arg(url)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .kill_on_drop(true);
                 cmd.spawn().context("Failed to launch mpv")?
             }
@@ -209,7 +266,7 @@ impl StreamManager {
                 cmd.arg("-c").arg("copy").arg(dest)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .kill_on_drop(true);
                 cmd.spawn().context("Failed to launch ffmpeg recorder")?
             }
@@ -236,7 +293,7 @@ impl StreamManager {
                 cmd.args(["-c", "copy", "-f", "flv", rtmp])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::piped())
                     .kill_on_drop(true);
                 cmd.spawn().context("Failed to launch ffmpeg RTMP relay")?
             }
@@ -247,6 +304,25 @@ impl StreamManager {
                 ));
             }
         };
+
+        // v0.6.0: Verify child survived startup instead of silently succeeding on bad URLs/destinations
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        if let Ok(Some(status)) = child.try_wait() {
+            if !status.success() {
+                let mut err_buf = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    use tokio::io::AsyncReadExt;
+                    let _ = se.read_to_string(&mut err_buf).await;
+                }
+                let msg = err_buf.trim();
+                return Err(anyhow!(
+                    "Tier 2 stream '{}' exited immediately ({}): {}",
+                    mode_l,
+                    status,
+                    if msg.is_empty() { "unknown ffmpeg/mpv error" } else { msg }
+                ));
+            }
+        }
 
         let pid = child.id();
         let managed = ManagedStream {
@@ -308,6 +384,30 @@ impl StreamManager {
             }
         }
         json!({ "stopped": stopped, "count": stopped.len() })
+    }
+
+    /// Wait until a managed stream process exits naturally (e.g. finite MP4 recording reaches EOF).
+    pub async fn wait_exit(&self, id: &str) -> Option<std::process::ExitStatus> {
+        loop {
+            {
+                let mut guard = self.streams.lock().await;
+                match guard.get_mut(id) {
+                    Some(s) => match s.child.try_wait() {
+                        Ok(Some(st)) => {
+                            guard.remove(id);
+                            return Some(st);
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            guard.remove(id);
+                            return None;
+                        }
+                    },
+                    None => return None,
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
     }
 }
 

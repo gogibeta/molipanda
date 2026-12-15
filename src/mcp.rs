@@ -337,6 +337,9 @@ impl McpServer {
                 if let Some(fb) = nav.get("fallback") {
                     out["fallback"] = fb.clone();
                 }
+                if let Some(dem) = nav.get("demoted") {
+                    out["demoted"] = dem.clone();
+                }
                 Ok(out.to_string())
             }
             "engine_status" => {
@@ -448,12 +451,16 @@ impl McpServer {
                 Ok(json!({ "ok": true }).to_string())
             }
             "wait" => {
+                let raw_ms = args
+                    .get("ms")
+                    .or_else(|| args.get("timeout_ms"))
+                    .and_then(|v| v.as_u64());
                 if let Some(sel) = args.get("selector").and_then(|v| v.as_str()) {
-                    let ms = args.get("ms").and_then(|v| v.as_u64()).unwrap_or(10000);
+                    let ms = raw_ms.unwrap_or(10000);
                     let found = browser.wait_for_selector(sel, ms).await?;
                     Ok(json!({ "selector": sel, "found": found }).to_string())
                 } else {
-                    let ms = args.get("ms").and_then(|v| v.as_u64()).unwrap_or(1000);
+                    let ms = raw_ms.unwrap_or(1000);
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                     Ok(json!({ "waited_ms": ms }).to_string())
                 }
@@ -620,13 +627,32 @@ impl McpServer {
             }
             "solve_challenge" => {
                 let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(45);
+                let include_token = args
+                    .get("include_token")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let opts = crate::solver::SolveOptions {
                     timeout: std::time::Duration::from_secs(timeout_secs.max(5)),
                     ..Default::default()
                 };
                 let res = crate::solver::solve_if_needed(browser, &opts).await;
+                let mut solve_val = serde_json::to_value(&res).unwrap_or(Value::Null);
+                if !include_token {
+                    if let Some(obj) = solve_val.as_object_mut() {
+                        let tok_len = obj
+                            .get("token")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.len())
+                            .unwrap_or(0);
+                        obj.insert("token_present".into(), json!(tok_len > 0));
+                        obj.insert("token_len".into(), json!(tok_len));
+                        if tok_len > 0 {
+                            obj.insert("token".into(), json!("[redacted; pass include_token:true for raw token]"));
+                        }
+                    }
+                }
                 let ch = browser.detect_challenge().await.ok();
-                Ok(json!({ "solve": res, "challenge": ch }).to_string())
+                Ok(json!({ "solve": solve_val, "challenge": ch }).to_string())
             }
             "wait_for_challenge_clear" => {
                 let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(120);

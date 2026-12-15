@@ -307,6 +307,43 @@ impl CdpSession {
         let _ = session.send("Network.enable", json!({})).await;
         let _ = session.send("DOM.enable", json!({})).await;
 
+        // v0.6.0: Optional timezone override (fixes datacenter UTC leak on US/EU IPs)
+        if let Ok(tz) = std::env::var("MOLIPANDA_TIMEZONE") {
+            let tz = tz.trim();
+            if !tz.is_empty() {
+                let _ = session
+                    .send("Emulation.setTimezoneOverride", json!({ "timezoneId": tz }))
+                    .await;
+            }
+        }
+
+        // v0.6.0: Optional tracker/analytics blocking for faster loads and lower RAM
+        if std::env::var("MOLIPANDA_BLOCK_TRACKERS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            let _ = session
+                .send(
+                    "Network.setBlockedURLs",
+                    json!({
+                        "urls": [
+                            "*googletagmanager.com*",
+                            "*google-analytics.com*",
+                            "*doubleclick.net*",
+                            "*googlesyndication.com*",
+                            "*connect.facebook.net*",
+                            "*hotjar.com*",
+                            "*segment.io*",
+                            "*mixpanel.com*",
+                            "*clarity.ms*",
+                            "*ads-twitter.com*",
+                            "*amazon-adsystem.com*"
+                        ]
+                    }),
+                )
+                .await;
+        }
+
         Ok(session)
     }
 
@@ -571,26 +608,46 @@ impl BrowserController {
             .send("Page.navigate", json!({ "url": normalized }))
             .await?;
 
-        // Wait for Page.loadEventFired or document.readyState == 'complete' (up to 12s)
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-        loop {
-            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                break;
-            }
-            match tokio::time::timeout(rem.min(Duration::from_millis(500)), rx.recv()).await {
-                Ok(Ok(ev)) if ev.method == "Page.loadEventFired" => break,
-                _ => {
-                    if let Ok(state) = self.eval("document.readyState").await {
-                        if state.as_str() == Some("complete") {
-                            break;
+        // v0.6.0: Configurable wait_until (default: domcontentloaded, matching Playwright/CloakBrowser)
+        let wait_until = std::env::var("MOLIPANDA_WAIT_UNTIL")
+            .unwrap_or_else(|_| "domcontentloaded".to_string())
+            .trim()
+            .to_lowercase();
+
+        if wait_until != "commit" {
+            let is_dcl = wait_until == "domcontentloaded" || wait_until == "dcl";
+            let timeout_secs = if is_dcl { 8 } else { 12 };
+            let poll_ms = if is_dcl { 50 } else { 100 };
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+            loop {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(rem.min(Duration::from_millis(poll_ms)), rx.recv()).await {
+                    Ok(Ok(ev))
+                        if ev.method == "Page.loadEventFired"
+                            || (is_dcl && ev.method == "Page.domContentEventFired") =>
+                    {
+                        break;
+                    }
+                    Ok(Ok(_)) => continue,
+                    _ => {
+                        if let Ok(state) = self.eval("document.readyState").await {
+                            let s = state.as_str().unwrap_or("");
+                            if s == "complete" || (is_dcl && s == "interactive") {
+                                break;
+                            }
                         }
                     }
                 }
             }
+            if wait_until == "networkidle" {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            } else if !is_dcl {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
-        // Small settle delay for post-load JS hydration
-        tokio::time::sleep(Duration::from_millis(200)).await;
         // A challenge is only worth answering when a page was actually opened.
         // This is a no-op on ordinary pages (one cheap probe).
         if crate::solver::auto_solve_enabled() {
@@ -1377,25 +1434,66 @@ impl BrowserController {
             }
         }
         let session = self.active_session().await?;
-        let res = session
+        match session
             .send("Network.getResponseBody", json!({ "requestId": request_id }))
-            .await?;
-        let body = res.get("body").and_then(|v| v.as_str()).unwrap_or("");
-        let is_b64 = res.get("base64Encoded").and_then(|v| v.as_bool()).unwrap_or(false);
-        let truncated = body.len() > cap;
-        Ok(json!({
-            "request_id": request_id,
-            "base64Encoded": is_b64,
-            "total_len": body.len(),
-            "truncated": truncated,
-            "body": body.chars().take(cap).collect::<String>()
-        }))
+            .await
+        {
+            Ok(res) => {
+                let body = res.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                let is_b64 = res.get("base64Encoded").and_then(|v| v.as_bool()).unwrap_or(false);
+                let truncated = body.len() > cap;
+                Ok(json!({
+                    "request_id": request_id,
+                    "base64Encoded": is_b64,
+                    "total_len": body.len(),
+                    "truncated": truncated,
+                    "body": body.chars().take(cap).collect::<String>()
+                }))
+            }
+            Err(cdp_err) => {
+                // Fallback: look up matching URL in JS Symbol.for('__mp_net') ring buffer
+                let target_url = {
+                    let nb = session.network_buf.lock().await;
+                    nb.iter()
+                        .rev()
+                        .find(|e| e.request_id == request_id)
+                        .map(|e| e.url.clone())
+                };
+                if let Some(url) = target_url {
+                    let url_json = serde_json::to_string(&url)?;
+                    let js = format!(
+                        r#"(() => {{
+                            const sym = window[Symbol.for('__mp_net')];
+                            if (!Array.isArray(sym)) return null;
+                            const found = [...sym].reverse().find(e => e.url === {u} || (e.url && {u}.includes(e.url)));
+                            return found ? String(found.body || '') : null;
+                        }})()"#,
+                        u = url_json
+                    );
+                    if let Ok(Value::String(body)) = self.eval(&js).await {
+                        let truncated = body.len() > cap;
+                        return Ok(json!({
+                            "request_id": request_id,
+                            "base64Encoded": false,
+                            "source": "js_ring_buffer_fallback",
+                            "total_len": body.len(),
+                            "truncated": truncated,
+                            "body": body.chars().take(cap).collect::<String>()
+                        }));
+                    }
+                }
+                Err(cdp_err)
+            }
+        }
     }
 
     pub async fn clear_devtools(&self) -> Result<()> {
         let session = self.active_session().await?;
         session.console_buf.lock().await.clear();
         session.network_buf.lock().await.clear();
+        let _ = self
+            .eval("(() => { const s = window[Symbol.for('__mp_net')]; if (Array.isArray(s)) s.length = 0; })()")
+            .await;
         Ok(())
     }
 

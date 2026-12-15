@@ -4,6 +4,7 @@ This folder tracks every major architectural upgrade, per-release changelog, and
 
 | Document | Purpose |
 |---|---|
+| [`v0.6.0-perf-stealth-fixes.md`](./v0.6.0-perf-stealth-fixes.md) | Complete `v0.6.0` changelog: 4-phase performance, auto-demote RAM reclaim, CreepJS stealth fixes, `--wait-until`/`--block-trackers`/`--timezone`, `ffprobe` & stream EOF exit, and DevTools/solver polish |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Super-level **3-Tier Hybrid Pure-Rust Browser Architecture** (Moli + Direct Stream Fast-Path + Hardened Chromium Fallback), universal fallback state machine, cookie migration, and module map |
 | [`v0.5.0-hybrid-engine.md`](./v0.5.0-hybrid-engine.md) | Complete `v0.5.0` changelog: every new/modified file, CLI flags, 7 new MCP tools, env vars, and live test results |
 | [`STREAMING_AND_MEET_GUIDE.md`](./STREAMING_AND_MEET_GUIDE.md) | Production guide for zero-browser YouTube streaming (Tier 2), Google Meet 720p/1080p capture with Xvfb + PipeWire/PulseAudio null sink + OBS / C++ / Rust streamers (Tier 3), GPU acceleration, and cgroup RAM limits |
