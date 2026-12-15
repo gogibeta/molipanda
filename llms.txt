@@ -1,4 +1,4 @@
-# MoliPanda (`v0.4.7`) — Complete LLM & AI Agent Reference
+# MoliPanda (`v0.5.0`) — Complete LLM & AI Agent Reference
 
 > MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
 
@@ -145,3 +145,33 @@ Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `
 - **Universal Key Auto-Discovery**: Optionally reads `./.env`, `~/.config/molipanda/.env`, `~/.molipanda/.env`, and OpenCode's `~/.local/share/opencode/auth.json` (`nace`/`drex` -> `NACE_API_KEY`, `jev`/`typesafe` -> `JEV_API_KEY`, `webjev` -> `WEBJEV_API_KEY`, `openrouter` -> `OPENROUTER_API_KEY`) without ever overriding explicit env vars.
 - **Streamable HTTP MCP (Rakazo / Remote)**: `molipanda mcp --no-llm --port 8765 [--auth-token <TOKEN>]` serves `POST /mcp` (`202 Accepted` on notifications, `Mcp-Session-Id` per-tab isolation, CORS, optional `Authorization: Bearer`), `DELETE /mcp`, `GET /mcp` (`405`), and `GET /health` (`200 OK` JSON).
 - **One-Command Setup**: `molipanda integrate <opencode|rakazo|claude|cursor|all> [--headed] [--http-port 8765] [--write]`.
+
+## 3-Tier Hybrid Pure-Rust Engine & Universal Fallback (v0.5.0)
+MoliPanda is a 100% pure-Rust multi-tier browser controller (zero Node.js, zero Python) with automatic fallback:
+- Tier 1 (Default): Moli (`src/moli.rs`, ~60-150 MB RAM, 9 ms start) for 95% of web/AI tasks, scraping, DevTools, and `cfsolve`.
+- Tier 2 (Zero-Browser Direct Media): `src/stream.rs` (~40-80 MB RAM, <2% CPU with `-c copy`) using `yt-dlp` + `ffmpeg`/`mpv` for YouTube, Twitch, Vimeo, HLS/DASH, and direct `.mp4`/`.m3u8` URLs.
+  - CLI: `molipanda stream <inspect|play|record|relay> <URL> [-o <path_or_rtmp>] [-q best|1080p|720p|480p|audio]`
+- Tier 3 (Hardened Media & Universal Fallback Browser): `src/media_browser.rs` (~350-650 MB RAM) launching stripped `ungoogled-chromium` / Chromium / Chrome driven over MoliPanda's own pure-Rust `src/cdp.rs` WebSocket client.
+  - Supports 3 display modes: Headless (`--headless=new`), VirtualDisplay (`--xvfb` + `--audio-sink` creating isolated Xvfb `:N` and PulseAudio/PipeWire `.monitor` sink for OBS / C++ / FFmpeg YouTube Live capture), and NativeWindow (`--native-window`).
+  - Low-RAM flags: `--disable-extensions --disable-sync --disable-background-networking --js-flags=--max-old-space-size=256 --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required --use-fake-ui-for-media-stream --use-fake-device-for-media-stream`.
+- Universal Automatic Fallback (`src/engine.rs`, `--engine auto` default):
+  1. Proactive routing for WebRTC/media/heavy-canvas domains (`meet.google.com`, `zoom.us`, `teams.microsoft.com`, `discord.com`, `youtube.com`, `twitch.tv`, `figma.com`, `canva.com`, plus `MOLIPANDA_MEDIA_DOMAINS`).
+  2. Reactive post-navigation DOM probe (`MOLI_INCOMPATIBILITY_PROBE_JS`) detecting unsupported-browser walls or stuck `<video>` (`currentTime === 0`).
+  3. Reactive navigation error/hang fallback on heavy JS SPAs.
+  4. Zero-restart `BrowserController::switch_backend()` swaps CDP endpoints live and migrates cookies automatically without dropping MCP sessions.
+- New Global CLI Flags:
+  - `--engine <auto|moli|media>` (env `MOLIPANDA_ENGINE`, default `auto`)
+  - `--chrome-bin <PATH>` (env `MOLIPANDA_CHROME_BIN`)
+  - `--xvfb`, `--audio-sink`, `--native-window`, `--window-size <WxH>` (default `1280x720`), `--kiosk`
+- New Environment Variables:
+  - `MOLIPANDA_ENGINE`, `MOLIPANDA_CHROME_BIN`, `MOLIPANDA_MEDIA_DOMAINS`, `MOLIPANDA_MAX_OLD_SPACE_MB` (default `256`), `MOLIPANDA_MEDIA_GPU` (`1` enables VA-API/GPU decode)
+- New MCP Tools (43 direct tools in zero-key mode; 45 with Drex/Jev):
+  - `engine_status`: active tier, Tier 1/2/3 readiness, Xvfb `display`, `audio_monitor`, fallback history
+  - `switch_engine`: live swap between `moli` and `media` (`shutdown_previous: true` frees Chromium RAM)
+  - `meet_optimize`: mutes mic/cam, dismisses overlays, reports active decoded `<video>` tracks on Google Meet
+  - `stream_inspect`: Tier 2 zero-browser media metadata & direct URL resolver
+  - `stream_start`: start Tier 2 `record`, `relay`, or `play` worker
+  - `stream_stop`: stop Tier 2 worker by `id` or stop all
+  - `stream_status`: list active Tier 2 workers and installed tools (`yt-dlp`, `ffmpeg`, `mpv`)
+- Architecture & Update Guides:
+  - `updates/README.md`, `updates/ARCHITECTURE.md`, `updates/v0.5.0-hybrid-engine.md`, `updates/STREAMING_AND_MEET_GUIDE.md`, `updates/v0.4.7-opencode-rakazo.md`

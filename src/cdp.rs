@@ -359,7 +359,7 @@ impl Drop for CdpSession {
 }
 
 pub struct BrowserController {
-    http_base: String,
+    http_base: tokio::sync::RwLock<String>,
     http: reqwest::Client,
     active_session: Mutex<Option<Arc<CdpSession>>>,
     sessions: Mutex<HashMap<String, Arc<CdpSession>>>,
@@ -372,7 +372,7 @@ impl BrowserController {
             .timeout(Duration::from_secs(15))
             .build()?;
         let ctrl = Self {
-            http_base: http_base.trim_end_matches('/').to_string(),
+            http_base: tokio::sync::RwLock::new(http_base.trim_end_matches('/').to_string()),
             http,
             active_session: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
@@ -388,8 +388,30 @@ impl BrowserController {
         Ok(ctrl)
     }
 
+    pub async fn http_base(&self) -> String {
+        self.http_base.read().await.clone()
+    }
+
+    /// Seamlessly swap the underlying CDP backend (e.g. Tier 1 Moli <-> Tier 3 Chromium)
+    /// without restarting the MCP server or dropping BrowserController references.
+    pub async fn switch_backend(&self, new_http_base: String) -> Result<()> {
+        let cleaned = new_http_base.trim_end_matches('/').to_string();
+        *self.http_base.write().await = cleaned;
+        self.sessions.lock().await.clear();
+        *self.active_session.lock().await = None;
+        *self.screencast_active.lock().await = false;
+        let tabs = self.list_tabs().await?;
+        if let Some(first) = tabs.first() {
+            self.attach_tab(&first.id).await?;
+        } else {
+            self.new_tab(Some("about:blank")).await?;
+        }
+        Ok(())
+    }
+
     pub async fn list_tabs(&self) -> Result<Vec<TabInfo>> {
-        let url = format!("{}/json/list", self.http_base);
+        let base = self.http_base().await;
+        let url = format!("{}/json/list", base);
         let tabs: Vec<TabInfo> = self
             .http
             .get(&url)
@@ -428,7 +450,7 @@ impl BrowserController {
         let ws_url = if tab.ws_url.is_empty() {
             format!(
                 "{}/devtools/page/{}",
-                self.http_base.replace("http://", "ws://"),
+                self.http_base().await.replace("http://", "ws://"),
                 tab.id
             )
         } else {
@@ -448,7 +470,7 @@ impl BrowserController {
         if let Some(first) = tabs.first() {
             return self.attach_tab(&first.id).await;
         }
-        let endpoint = format!("{}/json/new?about%3Ablank", self.http_base);
+        let endpoint = format!("{}/json/new?about%3Ablank", self.http_base().await);
         let resp = match self.http.put(&endpoint).send().await {
             Ok(r) if r.status().is_success() => r,
             _ => self.http.get(&endpoint).send().await?,
@@ -461,7 +483,7 @@ impl BrowserController {
         let target_url = url.unwrap_or("about:blank");
         let endpoint = format!(
             "{}/json/new?{}",
-            self.http_base,
+            self.http_base().await,
             urlencoding::encode(target_url)
         );
         let resp = self.http.put(&endpoint).send().await;
@@ -521,7 +543,7 @@ impl BrowserController {
         };
 
         self.sessions.lock().await.remove(&target_id);
-        let endpoint = format!("{}/json/close/{}", self.http_base, target_id);
+        let endpoint = format!("{}/json/close/{}", self.http_base().await, target_id);
         let _ = self.http.get(&endpoint).send().await;
 
         // If we closed the active tab, switch to another remaining tab or open a blank one

@@ -1,0 +1,12 @@
+# MoliPanda Updates & Architecture Guides
+
+This folder tracks every major architectural upgrade, per-release changelog, and production operations guide for **MoliPanda** (`gogibeta/molipanda`).
+
+| Document | Purpose |
+|---|---|
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Super-level **3-Tier Hybrid Pure-Rust Browser Architecture** (Moli + Direct Stream Fast-Path + Hardened Chromium Fallback), universal fallback state machine, cookie migration, and module map |
+| [`v0.5.0-hybrid-engine.md`](./v0.5.0-hybrid-engine.md) | Complete `v0.5.0` changelog: every new/modified file, CLI flags, 7 new MCP tools, env vars, and live test results |
+| [`STREAMING_AND_MEET_GUIDE.md`](./STREAMING_AND_MEET_GUIDE.md) | Production guide for zero-browser YouTube streaming (Tier 2), Google Meet 720p/1080p capture with Xvfb + PipeWire/PulseAudio null sink + OBS / C++ / Rust streamers (Tier 3), GPU acceleration, and cgroup RAM limits |
+| [`v0.4.7-opencode-rakazo.md`](./v0.4.7-opencode-rakazo.md) | Complete `v0.4.7` changelog: zero-key external agent MCP mode, `molipanda integrate` (OpenCode, Rakazo, Claude, Cursor), universal Drex/Jev auto-discovery, and Streamable-HTTP compliance |
+
+See also the root [`README.md`](../README.md), machine-readable [`llms.txt`](../llms.txt), and developer internals in [`docs/`](../docs/INDEX.md).

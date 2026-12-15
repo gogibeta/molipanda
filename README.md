@@ -1,4 +1,4 @@
-# MoliPanda (`v0.4.7`)
+# MoliPanda (`v0.5.0`)
 
 **MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
@@ -458,3 +458,50 @@ All measurements verified live on a 4-vCPU / 8 GB RAM Linux machine running Moli
 | **Blocking `alert()` Dialog Handling** | **1 ms** auto-dismiss (vs. `30,002 ms` freeze without handler) |
 | **Long Text Typing (`5,000` chars)** | **0 ms** single-roundtrip fallback (vs. 10,000 CDP key events) |
 | **Verification checks** | See [test results and scope](docs/STATUS.md). |
+
+---
+
+## 3-Tier Hybrid Engine & Universal Fallback (`v0.5.0`)
+
+MoliPanda is a **100% pure-Rust multi-tier browser system** (zero Node.js, zero Python) that routes every workload to the **lowest-RAM / lowest-CPU engine** over one unified CDP + MCP interface:
+
+| Tier | Engine | Typical RAM | Best For |
+|---|---|---|---|
+| **Tier 1 (Default)** | **Moli** (`src/moli.rs`) | ~60–150 MB | 95% of web/AI tasks: scraping, forms, DevTools, Cloudflare/CAPTCHA (`cfsolve`) |
+| **Tier 2 (Zero-Browser)** | **Direct Stream** (`src/stream.rs`) | ~40–80 MB | YouTube, Twitch, Vimeo, HLS/MP4 `inspect`, `record` (`-c copy`, <2% CPU), `relay` (YouTube Live RTMPS), `play` |
+| **Tier 3 (Universal Fallback)** | **Hardened `ungoogled-chromium` / Chromium** (`src/media_browser.rs`) | ~350–650 MB | Google Meet, Zoom, Teams, Discord, interactive YouTube/WebRTC/DRM/WebGL, OBS / C++ streamer capture (`--xvfb --audio-sink`), and **automatic fallback for any page Moli cannot handle** |
+
+### Universal Automatic Fallback (`--engine auto`, default)
+1. **Proactive Routing:** Conferencing/WebRTC/streaming domains (`meet.google.com`, `zoom.us`, `teams.microsoft.com`, `youtube.com`, `twitch.tv`, `figma.com`, etc. + custom `MOLIPANDA_MEDIA_DOMAINS`) automatically escalate from Moli → Tier 3 Chromium on `goto`.
+2. **Reactive Capability Probe:** If Moli opens a page with an unsupported-browser/WebRTC notice or a `<video>` element stuck at `currentTime === 0`, MoliPanda automatically migrates cookies and switches to Tier 3 without restarting the MCP server.
+3. **Reactive Hang/Error Fallback:** If Moli times out or fails on a heavy JS SPA, MoliPanda automatically escalates to Tier 3 and retries.
+4. **Live RAM Reclamation:** Call MCP `switch_engine({ "engine": "moli", "shutdown_previous": true })` after a call ends to kill Chromium/Xvfb/audio-sink and drop RAM back to ~80 MB.
+
+### Quick Examples
+```bash
+# Tier 2 — Zero-browser YouTube inspect / record / RTMP relay (~40-80 MB RAM)
+molipanda stream inspect "https://www.youtube.com/watch?v=dQw4w9WgXcQ" -q 1080p
+molipanda stream record  "https://www.youtube.com/watch?v=dQw4w9WgXcQ" -o out.mp4 -q 1080p
+molipanda stream relay   "https://example.com/live.m3u8" -o "rtmps://a.rtmps.youtube.com/live2/KEY"
+
+# Tier 3 — Google Meet / OBS / C++ Streamer (isolated Xvfb + PulseAudio/PipeWire null sink)
+molipanda --engine media --xvfb --audio-sink --window-size 1280x720 --kiosk mcp --port 8931 --no-llm
+
+# Desktop OBS Studio Window Capture
+molipanda --engine media --native-window --window-size 1920x1080 mcp --no-llm
+
+# Check all 3 tiers & installed binaries
+molipanda doctor
+```
+
+### New `v0.5.0` MCP Tools (43 direct tools in zero-key mode / 45 with Drex/Jev)
+- `engine_status` — inspect active tier, Tier 1/2/3 readiness, Xvfb `display`, `audio_monitor`, and fallback history
+- `switch_engine` — live swap between `moli` and `media` (migrates cookies, optionally shuts down Chromium to free RAM)
+- `meet_optimize` — mutes mic/cam, dismisses popups, and inspects live decoded `<video>` tracks on Google Meet
+- `stream_inspect` / `stream_start` / `stream_stop` / `stream_status` — Tier 2 zero-browser YouTube/HLS/MP4 control
+
+### Detailed Architecture & Update Guides (`updates/`)
+- [`updates/README.md`](updates/README.md) — Release & guide index
+- [`updates/ARCHITECTURE.md`](updates/ARCHITECTURE.md) — Super-level 3-tier architecture, fallback state machine & module map
+- [`updates/v0.5.0-hybrid-engine.md`](updates/v0.5.0-hybrid-engine.md) — Complete `v0.5.0` changelog, env vars & verification
+- [`updates/STREAMING_AND_MEET_GUIDE.md`](updates/STREAMING_AND_MEET_GUIDE.md) — Production YouTube & Google Meet → OBS/C++/FFmpeg streaming guide

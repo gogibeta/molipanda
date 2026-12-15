@@ -1,0 +1,515 @@
+//! Top-Level 3-Tier Hybrid Engine Router & Universal Automatic Fallback
+//!
+//! Keeps MoliPanda 100% pure-Rust while routing every workload to the lightest
+//! capable engine:
+//! - **Tier 1 (Moli)**: Default ultra-low-RAM (~60-150 MB) engine for 95% of web/AI tasks.
+//! - **Tier 2 (Direct Stream)**: Zero-browser (~40-80 MB) YouTube/HLS/MP4 fast-path (`src/stream.rs`).
+//! - **Tier 3 (Hardened Media Browser)**: On-demand `ungoogled-chromium` / Chromium
+//!   (`src/media_browser.rs`) driven over MoliPanda's existing pure-Rust `CdpSession`
+//!   for Google Meet, Zoom, Teams, YouTube interactive, WebRTC, DRM, WebGL, and
+//!   **universal automatic fallback** whenever Moli hangs, fails, or hits an unsupported page.
+
+use anyhow::{anyhow, Result};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+use crate::cdp::BrowserController;
+use crate::media_browser::{MediaBrowserConfig, MediaBrowserInfo, MediaBrowserProcess};
+use crate::moli::{MoliLaunchConfig, MoliProcess};
+use crate::stream::StreamManager;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineMode {
+    /// Start on Tier 1 (Moli); proactively route media/WebRTC domains to Tier 3,
+    /// and reactively fall back to Tier 3 whenever Moli fails or detects unsupported media/JS.
+    Auto,
+    /// Force Tier 1 (Moli) only — never escalate to Tier 3.
+    Moli,
+    /// Force Tier 3 (Hardened Chromium) from startup.
+    Media,
+}
+
+impl EngineMode {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "moli" | "tier1" | "lite" => Self::Moli,
+            "media" | "chromium" | "chrome" | "tier3" => Self::Media,
+            _ => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveTier {
+    Moli,
+    Media,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FallbackEvent {
+    pub from: ActiveTier,
+    pub to: ActiveTier,
+    pub url: String,
+    pub reason: String,
+}
+
+/// Built-in domains that inherently require real-time WebRTC, live video/audio decode,
+/// DRM/EME, or heavy GPU compositing (proactively routed to Tier 3 in `auto` mode).
+const DEFAULT_MEDIA_DOMAINS: &[&str] = &[
+    "meet.google.com",
+    "zoom.us",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "discord.com",
+    "meet.jit.si",
+    "whereby.com",
+    "daily.co",
+    "gather.town",
+    "webex.com",
+    "youtube.com",
+    "youtu.be",
+    "music.youtube.com",
+    "twitch.tv",
+    "kick.com",
+    "vimeo.com",
+    "netflix.com",
+    "open.spotify.com",
+    "figma.com",
+    "canva.com",
+];
+
+/// Returns `Some(reason)` if a URL should proactively run on Tier 3 (Hardened Media Browser).
+pub fn classify_media_url(url: &str) -> Option<String> {
+    let lower = url.to_lowercase();
+    let host = extract_host(&lower)?;
+    for domain in DEFAULT_MEDIA_DOMAINS {
+        if host == *domain || host.ends_with(&format!(".{}", domain)) {
+            return Some(format!("proactive_media_domain:{}", domain));
+        }
+    }
+    if let Ok(extra) = std::env::var("MOLIPANDA_MEDIA_DOMAINS") {
+        for raw in extra.split(',') {
+            let d = raw.trim().to_lowercase();
+            if !d.is_empty() && (host == d || host.ends_with(&format!(".{}", d))) {
+                return Some(format!("custom_media_domain:{}", d));
+            }
+        }
+    }
+    None
+}
+
+fn extract_host(url_lower: &str) -> Option<&str> {
+    let after_scheme = url_lower
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url_lower);
+    let authority = after_scheme.split('/').next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let host = host_port.split(':').next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+/// Reactive post-navigation capability probe executed on Tier 1 (Moli) in `auto` mode.
+/// Detects pages that Moli cannot render/play properly:
+/// 1. Explicit "browser not supported" / "WebRTC not supported" walls
+/// 2. Live `<video>` / `<audio>` elements that failed to decode or are stuck at time 0
+/// 3. Empty/broken heavy SPA body after navigation
+pub const MOLI_INCOMPATIBILITY_PROBE_JS: &str = r#"(function() {
+  const txt = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+  const title = (document.title || '').toLowerCase();
+  const combined = title + ' ' + txt.slice(0, 2500);
+
+  const unsupportedPhrases = [
+    'your browser is not supported',
+    'this browser is not supported',
+    'browser is no longer supported',
+    'please update your browser',
+    'unsupported browser',
+    'webrtc is not supported',
+    'does not support webrtc',
+    'enable webgl',
+    'webgl is not supported'
+  ];
+  for (const phrase of unsupportedPhrases) {
+    if (combined.includes(phrase)) {
+      return { needs_fallback: true, reason: 'unsupported_browser_notice:' + phrase };
+    }
+  }
+
+  const videos = Array.from(document.querySelectorAll('video'));
+  const hasRealVideo = videos.some(v =>
+    (v.src && v.src.length > 0) ||
+    v.querySelector('source') !== null ||
+    v.readyState > 0 ||
+    v.autoplay
+  );
+  if (hasRealVideo) {
+    const anyDecoded = videos.some(v => (v.videoWidth || 0) > 0 && (v.currentTime || 0) > 0);
+    if (!anyDecoded) {
+      return { needs_fallback: true, reason: 'video_decode_unavailable_in_moli' };
+    }
+  }
+
+  return { needs_fallback: false, reason: null };
+})()"#;
+
+struct RouterInner {
+    mode: EngineMode,
+    active: ActiveTier,
+    moli_cfg: MoliLaunchConfig,
+    media_cfg: MediaBrowserConfig,
+    moli: Option<MoliProcess>,
+    media: Option<MediaBrowserProcess>,
+    history: Vec<FallbackEvent>,
+}
+
+pub struct EngineRouter {
+    inner: Mutex<RouterInner>,
+}
+
+impl EngineRouter {
+    /// Start the router in the requested `EngineMode` and return `(Arc<EngineRouter>, initial_http_base)`.
+    pub async fn start(
+        mode: EngineMode,
+        moli_cfg: MoliLaunchConfig,
+        media_cfg: MediaBrowserConfig,
+    ) -> Result<(Arc<Self>, String)> {
+        match mode {
+            EngineMode::Media => {
+                let media = MediaBrowserProcess::spawn(media_cfg.clone()).await?;
+                let base = media.http_base();
+                let router = Arc::new(Self {
+                    inner: Mutex::new(RouterInner {
+                        mode,
+                        active: ActiveTier::Media,
+                        moli_cfg,
+                        media_cfg,
+                        moli: None,
+                        media: Some(media),
+                        history: Vec::new(),
+                    }),
+                });
+                Ok((router, base))
+            }
+            EngineMode::Auto | EngineMode::Moli => {
+                let moli = MoliProcess::spawn(moli_cfg.clone()).await?;
+                let base = moli.http_base();
+                let router = Arc::new(Self {
+                    inner: Mutex::new(RouterInner {
+                        mode,
+                        active: ActiveTier::Moli,
+                        moli_cfg,
+                        media_cfg,
+                        moli: Some(moli),
+                        media: None,
+                        history: Vec::new(),
+                    }),
+                });
+                Ok((router, base))
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub async fn mode(&self) -> EngineMode {
+        self.inner.lock().await.mode
+    }
+
+    pub async fn active_tier(&self) -> ActiveTier {
+        self.inner.lock().await.active
+    }
+
+    /// Navigate with full 3-tier proactive routing + reactive universal fallback.
+    pub async fn smart_goto(&self, ctrl: &BrowserController, url: &str) -> Result<Value> {
+        let (mode, active) = {
+            let g = self.inner.lock().await;
+            (g.mode, g.active)
+        };
+
+        // 1. Proactive routing: in `Auto` mode, route media/WebRTC/streaming URLs straight to Tier 3
+        if mode == EngineMode::Auto && active == ActiveTier::Moli {
+            if let Some(reason) = classify_media_url(url) {
+                if MediaBrowserProcess::find_binary(self.inner.lock().await.media_cfg.chrome_bin.as_ref()).is_some() {
+                    let fb = self
+                        .switch_to_media(ctrl, Some(url), &reason)
+                        .await?;
+                    let mut nav = ctrl.goto(url).await?;
+                    if let Some(obj) = nav.as_object_mut() {
+                        obj.insert("engine".into(), json!("media"));
+                        obj.insert("fallback".into(), fb);
+                    }
+                    return Ok(nav);
+                }
+            }
+        }
+
+        // 2. Attempt navigation on the currently active engine
+        match ctrl.goto(url).await {
+            Ok(mut nav) => {
+                // 3. Reactive universal fallback: if running on Moli in `Auto` mode, probe for
+                //    unsupported-browser walls or stuck `<video>` playback.
+                if mode == EngineMode::Auto && self.active_tier().await == ActiveTier::Moli {
+                    if let Ok(probe) = ctrl.eval(MOLI_INCOMPATIBILITY_PROBE_JS).await {
+                        let needs_fb = probe
+                            .get("needs_fallback")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if needs_fb {
+                            let reason = probe
+                                .get("reason")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("moli_capability_gap")
+                                .to_string();
+                            if MediaBrowserProcess::find_binary(
+                                self.inner.lock().await.media_cfg.chrome_bin.as_ref(),
+                            )
+                            .is_some()
+                            {
+                                let fb = self.switch_to_media(ctrl, Some(url), &reason).await?;
+                                let mut nav2 = ctrl.goto(url).await?;
+                                if let Some(obj) = nav2.as_object_mut() {
+                                    obj.insert("engine".into(), json!("media"));
+                                    obj.insert("fallback".into(), fb);
+                                }
+                                return Ok(nav2);
+                            }
+                        }
+                    }
+                }
+
+                let tier_name = match self.active_tier().await {
+                    ActiveTier::Moli => "moli",
+                    ActiveTier::Media => "media",
+                };
+                if let Some(obj) = nav.as_object_mut() {
+                    obj.insert("engine".into(), json!(tier_name));
+                }
+                Ok(nav)
+            }
+            Err(err) => {
+                // 4. Reactive error fallback: Moli hung, crashed, or timed out on a heavy SPA
+                if mode == EngineMode::Auto && self.active_tier().await == ActiveTier::Moli {
+                    let has_chrome = MediaBrowserProcess::find_binary(
+                        self.inner.lock().await.media_cfg.chrome_bin.as_ref(),
+                    )
+                    .is_some();
+                    if has_chrome {
+                        let reason = format!("moli_navigation_error:{}", err);
+                        let fb = self.switch_to_media(ctrl, Some(url), &reason).await?;
+                        let mut nav2 = ctrl.goto(url).await?;
+                        if let Some(obj) = nav2.as_object_mut() {
+                            obj.insert("engine".into(), json!("media"));
+                            obj.insert("fallback".into(), fb);
+                        }
+                        return Ok(nav2);
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Seamlessly escalate/switch the live `BrowserController` to Tier 3 (Hardened Chromium),
+    /// migrating cookies from Moli without restarting the MCP server.
+    pub async fn switch_to_media(
+        &self,
+        ctrl: &BrowserController,
+        target_url: Option<&str>,
+        reason: &str,
+    ) -> Result<Value> {
+        // Export cookies while still attached to Moli (best-effort)
+        let saved_cookies = ctrl.get_cookies().await.ok();
+
+        let (media_base, media_info, prev_tier) = {
+            let mut g = self.inner.lock().await;
+            let prev = g.active;
+            if g.media.is_none() {
+                let media = MediaBrowserProcess::spawn(g.media_cfg.clone()).await?;
+                g.media = Some(media);
+            }
+            g.active = ActiveTier::Media;
+            let base = g.media.as_ref().unwrap().http_base();
+            let info = g.media.as_ref().unwrap().info();
+            g.history.push(FallbackEvent {
+                from: prev,
+                to: ActiveTier::Media,
+                url: target_url.unwrap_or("").to_string(),
+                reason: reason.to_string(),
+            });
+            (base, info, prev)
+        };
+
+        ctrl.switch_backend(media_base).await?;
+
+        // Re-hydrate cookies into Tier 3 (best-effort)
+        let mut migrated_cookies = 0usize;
+        if let Some(cookies) = saved_cookies {
+            for c in cookies {
+                let dom = if c.domain.is_empty() { None } else { Some(c.domain.as_str()) };
+                let path = if c.path.is_empty() { None } else { Some(c.path.as_str()) };
+                if ctrl
+                    .set_cookie(&c.name, &c.value, dom, path, None, Some(c.secure), Some(c.http_only))
+                    .await
+                    .is_ok()
+                {
+                    migrated_cookies += 1;
+                }
+            }
+        }
+
+        Ok(json!({
+            "switched": true,
+            "from": prev_tier,
+            "to": "media",
+            "reason": reason,
+            "migrated_cookies": migrated_cookies,
+            "media_browser": media_info
+        }))
+    }
+
+    /// Switch back to Tier 1 (Moli) to reclaim RAM once heavy media/Meet work is finished.
+    /// Optionally shuts down Tier 3 Chromium if `shutdown_media` is true.
+    pub async fn switch_to_moli(
+        &self,
+        ctrl: &BrowserController,
+        shutdown_media: bool,
+    ) -> Result<Value> {
+        let saved_cookies = ctrl.get_cookies().await.ok();
+
+        let (moli_base, prev_tier, media_stopped) = {
+            let mut g = self.inner.lock().await;
+            let prev = g.active;
+            if g.moli.is_none() {
+                let moli = MoliProcess::spawn(g.moli_cfg.clone()).await?;
+                g.moli = Some(moli);
+            }
+            g.active = ActiveTier::Moli;
+            let base = g.moli.as_ref().unwrap().http_base();
+            let mut stopped = false;
+            if shutdown_media {
+                if let Some(mut m) = g.media.take() {
+                    m.shutdown().await;
+                    stopped = true;
+                }
+            }
+            g.history.push(FallbackEvent {
+                from: prev,
+                to: ActiveTier::Moli,
+                url: String::new(),
+                reason: "manual_switch_to_moli".to_string(),
+            });
+            (base, prev, stopped)
+        };
+
+        ctrl.switch_backend(moli_base).await?;
+
+        let mut migrated_cookies = 0usize;
+        if let Some(cookies) = saved_cookies {
+            for c in cookies {
+                let dom = if c.domain.is_empty() { None } else { Some(c.domain.as_str()) };
+                let path = if c.path.is_empty() { None } else { Some(c.path.as_str()) };
+                if ctrl
+                    .set_cookie(&c.name, &c.value, dom, path, None, Some(c.secure), Some(c.http_only))
+                    .await
+                    .is_ok()
+                {
+                    migrated_cookies += 1;
+                }
+            }
+        }
+
+        Ok(json!({
+            "switched": true,
+            "from": prev_tier,
+            "to": "moli",
+            "media_browser_stopped": media_stopped,
+            "migrated_cookies": migrated_cookies
+        }))
+    }
+
+    pub async fn status(&self) -> Value {
+        let g = self.inner.lock().await;
+        let media_info: Option<MediaBrowserInfo> = g.media.as_ref().map(|m| m.info());
+        let chrome_found = MediaBrowserProcess::find_binary(g.media_cfg.chrome_bin.as_ref())
+            .map(|p| p.display().to_string());
+        json!({
+            "mode": g.mode,
+            "active_tier": g.active,
+            "tier1_moli": {
+                "running": g.moli.is_some(),
+                "http_base": g.moli.as_ref().map(|m| m.http_base()),
+                "pid": g.moli.as_ref().and_then(|m| m.pid()),
+            },
+            "tier2_stream": StreamManager::detect_tools(),
+            "tier3_media": {
+                "running": g.media.is_some(),
+                "detected_binary": chrome_found,
+                "xvfb_available": MediaBrowserProcess::has_xvfb(),
+                "pactl_available": MediaBrowserProcess::has_pactl(),
+                "active_instance": media_info,
+            },
+            "fallback_history": g.history,
+        })
+    }
+
+    pub async fn shutdown(&self) {
+        let mut g = self.inner.lock().await;
+        if let Some(mut m) = g.moli.take() {
+            m.shutdown().await;
+        }
+        if let Some(mut mb) = g.media.take() {
+            mb.shutdown().await;
+        }
+    }
+
+    /// Helper for explicit `switch_engine` calls that accept `"moli"` or `"media"`.
+    pub async fn switch_engine(
+        &self,
+        ctrl: &BrowserController,
+        target: &str,
+        shutdown_previous: bool,
+    ) -> Result<Value> {
+        match target.trim().to_lowercase().as_str() {
+            "media" | "chromium" | "chrome" | "tier3" => {
+                self.switch_to_media(ctrl, None, "manual_switch_to_media")
+                    .await
+            }
+            "moli" | "tier1" | "lite" => self.switch_to_moli(ctrl, shutdown_previous).await,
+            other => Err(anyhow!(
+                "Unknown target engine '{}'. Use 'moli' (Tier 1) or 'media' (Tier 3 Chromium).",
+                other
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_media_and_normal_urls() {
+        assert!(classify_media_url("https://meet.google.com/abc-defg-hij").is_some());
+        assert!(classify_media_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ").is_some());
+        assert!(classify_media_url("https://zoom.us/j/123456").is_some());
+        assert!(classify_media_url("https://teams.microsoft.com/l/meetup-join/x").is_some());
+        assert!(classify_media_url("https://example.com").is_none());
+        assert!(classify_media_url("https://basescan.org/tx/0x123").is_none());
+    }
+
+    #[test]
+    fn parses_engine_modes() {
+        assert_eq!(EngineMode::parse("auto"), EngineMode::Auto);
+        assert_eq!(EngineMode::parse("moli"), EngineMode::Moli);
+        assert_eq!(EngineMode::parse("media"), EngineMode::Media);
+        assert_eq!(EngineMode::parse("chromium"), EngineMode::Media);
+    }
+}

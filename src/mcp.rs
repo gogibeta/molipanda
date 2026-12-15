@@ -16,13 +16,18 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::agent::AgentSession;
+use crate::engine::EngineRouter;
+use crate::media_browser::GOOGLE_MEET_OPTIMIZE_JS;
 use crate::script::MoliScript;
+use crate::stream::StreamManager;
 
 pub struct McpServer {
     pub session: Arc<AgentSession>,
     pub allowed_tools: Option<HashSet<String>>,
     pub headed_url: Option<String>,
     pub auth_token: Option<String>,
+    pub router: Option<Arc<EngineRouter>>,
+    pub streams: Arc<StreamManager>,
     /// Maps Mcp-Session-Id -> dedicated tab target_id for isolated multi-agent HTTP sessions
     sessions: Mutex<HashMap<String, String>>,
     call_lock: Mutex<()>,
@@ -40,6 +45,8 @@ impl McpServer {
             allowed_tools: filter,
             headed_url,
             auth_token: None,
+            router: None,
+            streams: StreamManager::new(),
             sessions: Mutex::new(HashMap::new()),
             call_lock: Mutex::new(()),
         }
@@ -47,6 +54,11 @@ impl McpServer {
 
     pub fn with_auth_token(mut self, token: Option<String>) -> Self {
         self.auth_token = token.filter(|s| !s.trim().is_empty());
+        self
+    }
+
+    pub fn with_router(mut self, router: Arc<EngineRouter>) -> Self {
+        self.router = Some(router);
         self
     }
 
@@ -142,6 +154,59 @@ impl McpServer {
                 "solve_challenge",
                 "Experimental browser diagnostic. blocked, test_token and none are not successful verification; token and clearance are not proof of server acceptance. Use wait_for_challenge_clear for human handoff.",
                 json!({ "timeout_secs": { "type": "integer", "description": "Max seconds to keep trying (default 45)" } }),
+                &[],
+            ),
+            tool_def(
+                "engine_status",
+                "Inspect active 3-tier hybrid engine status (Tier 1 Moli, Tier 2 Direct Stream tools, Tier 3 Hardened Chromium + Xvfb/audio sink, fallback history)",
+                json!({}),
+                &[],
+            ),
+            tool_def(
+                "switch_engine",
+                "Switch active browser backend live between 'moli' (Tier 1 ultra-low RAM) and 'media' (Tier 3 hardened Chromium for Meet/YouTube/WebRTC/heavy SPAs), migrating cookies",
+                json!({
+                    "engine": { "type": "string", "description": "Target engine: 'moli' or 'media'" },
+                    "shutdown_previous": { "type": "boolean", "description": "When switching back to moli, also shut down Tier 3 Chromium to free RAM (default true)" }
+                }),
+                &["engine"],
+            ),
+            tool_def(
+                "meet_optimize",
+                "Optimize an active Google Meet tab for lowest CPU/RAM: mute mic/cam, dismiss banners, and inspect live decoded video tracks",
+                json!({}),
+                &[],
+            ),
+            tool_def(
+                "stream_inspect",
+                "Tier 2 zero-browser media inspector (~40-80 MB RAM): resolve YouTube/Twitch/Vimeo/HLS/MP4 metadata and direct stream URLs without launching any browser",
+                json!({
+                    "url": { "type": "string", "description": "Video or live stream URL" },
+                    "quality": { "type": "string", "description": "best, 1080p, 720p, 480p, or audio (default best)" }
+                }),
+                &["url"],
+            ),
+            tool_def(
+                "stream_start",
+                "Tier 2 zero-browser direct media worker: 'record' (save to file with -c copy), 'relay' (push to RTMP/RTMPS like YouTube Live), or 'play' (local mpv)",
+                json!({
+                    "mode": { "type": "string", "description": "record, relay, or play" },
+                    "url": { "type": "string", "description": "Source media URL (YouTube, HLS, MP4, etc.)" },
+                    "destination": { "type": "string", "description": "Output file path (for record) or RTMP/RTMPS URL (for relay)" },
+                    "quality": { "type": "string", "description": "best, 1080p, 720p, 480p, or audio (default best)" }
+                }),
+                &["mode", "url"],
+            ),
+            tool_def(
+                "stream_stop",
+                "Stop a running Tier 2 zero-browser stream worker by id, or stop all active streams if id is omitted",
+                json!({ "id": { "type": "string", "description": "Optional stream id from stream_start / stream_status" } }),
+                &[],
+            ),
+            tool_def(
+                "stream_status",
+                "List all active Tier 2 zero-browser media stream workers and installed stream tools (yt-dlp, ffmpeg, mpv)",
+                json!({}),
                 &[],
             ),
         ];
@@ -254,14 +319,72 @@ impl McpServer {
         match name {
             "goto" => {
                 let url = args["url"].as_str().unwrap_or("");
-                browser.goto(url).await?;
+                let nav = if let Some(ref router) = self.router {
+                    router.smart_goto(browser, url).await?
+                } else {
+                    browser.goto(url).await?
+                };
                 let title = browser
                     .eval("document.title")
                     .await
                     .ok()
                     .and_then(|v| v.as_str().map(|s| s.to_string()))
                     .unwrap_or_default();
-                Ok(json!({ "ok": true, "url": url, "title": title }).to_string())
+                let mut out = json!({ "ok": true, "url": url, "title": title });
+                if let Some(eng) = nav.get("engine") {
+                    out["engine"] = eng.clone();
+                }
+                if let Some(fb) = nav.get("fallback") {
+                    out["fallback"] = fb.clone();
+                }
+                Ok(out.to_string())
+            }
+            "engine_status" => {
+                if let Some(ref router) = self.router {
+                    Ok(router.status().await.to_string())
+                } else {
+                    Ok(json!({ "mode": "moli", "active_tier": "moli" }).to_string())
+                }
+            }
+            "switch_engine" => {
+                let target = args["engine"].as_str().unwrap_or("media");
+                let shutdown_prev = args
+                    .get("shutdown_previous")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if let Some(ref router) = self.router {
+                    let res = router.switch_engine(browser, target, shutdown_prev).await?;
+                    Ok(res.to_string())
+                } else {
+                    Err(anyhow::anyhow!("EngineRouter is not attached to this MCP server"))
+                }
+            }
+            "meet_optimize" => {
+                let res = browser.eval(GOOGLE_MEET_OPTIMIZE_JS).await?;
+                Ok(res.to_string())
+            }
+            "stream_inspect" => {
+                let url = args["url"].as_str().unwrap_or("");
+                let quality = args.get("quality").and_then(|v| v.as_str()).unwrap_or("best");
+                let info = StreamManager::inspect(url, quality).await?;
+                Ok(serde_json::to_string(&info)?)
+            }
+            "stream_start" => {
+                let mode = args["mode"].as_str().unwrap_or("record");
+                let url = args["url"].as_str().unwrap_or("");
+                let dest = args.get("destination").and_then(|v| v.as_str());
+                let quality = args.get("quality").and_then(|v| v.as_str()).unwrap_or("best");
+                let info = self.streams.start(mode, url, dest, quality).await?;
+                Ok(serde_json::to_string(&info)?)
+            }
+            "stream_stop" => {
+                let id = args.get("id").and_then(|v| v.as_str());
+                Ok(self.streams.stop(id).await.to_string())
+            }
+            "stream_status" => {
+                let active = self.streams.status().await;
+                let tools = StreamManager::detect_tools();
+                Ok(json!({ "tools": tools, "active_streams": active }).to_string())
             }
             "new_tab" => {
                 let url = args.get("url").and_then(|v| v.as_str());
