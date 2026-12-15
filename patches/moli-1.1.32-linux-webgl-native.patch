@@ -1,0 +1,80 @@
+diff --git a/moli-browser-profile/src/window_surface.rs b/moli-browser-profile/src/window_surface.rs
+index 47784d5..e47b038 100644
+--- a/moli-browser-profile/src/window_surface.rs
++++ b/moli-browser-profile/src/window_surface.rs
+@@ -25,15 +25,35 @@ pub struct WindowSurfaceProfile {
+ /// `product` for Chromium feature detection, while Moli's own product
+ /// identity remains available through its binary/package metadata.
+ pub const DEFAULT_CDP_PRODUCT: &str = "Chrome/156.0.8078.74";
++#[cfg(target_os = "linux")]
++pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.74 Safari/537.36";
++#[cfg(target_os = "macos")]
++pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.74 Safari/537.36";
++#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+ pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.74 Safari/537.36";
+ pub const DEFAULT_ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
++#[cfg(target_os = "linux")]
++pub const DEFAULT_SEC_CH_UA_PLATFORM: &str = "\"Linux\"";
++#[cfg(target_os = "macos")]
++pub const DEFAULT_SEC_CH_UA_PLATFORM: &str = "\"macOS\"";
++#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+ pub const DEFAULT_SEC_CH_UA_PLATFORM: &str = "\"Windows\"";
++#[cfg(target_os = "linux")]
++pub const DEFAULT_SEC_CH_UA_PLATFORM_VERSION: &str = "\"6.8.0\"";
++#[cfg(target_os = "macos")]
++pub const DEFAULT_SEC_CH_UA_PLATFORM_VERSION: &str = "\"14.0.0\"";
++#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+ pub const DEFAULT_SEC_CH_UA_PLATFORM_VERSION: &str = "\"19.0.0\"";
+ pub const DEFAULT_SEC_CH_UA_ARCH: &str = "\"x86\"";
+ pub const DEFAULT_SEC_CH_UA_BITNESS: &str = "\"64\"";
+ pub const DEFAULT_SEC_CH_UA_MODEL: &str = "\"\"";
+ pub const DEFAULT_SEC_CH_UA_WOW64: &str = "?0";
+ pub const DEFAULT_SEC_CH_UA_FORM_FACTORS: &str = "\"Desktop\"";
++#[cfg(target_os = "linux")]
++pub const DEFAULT_NAVIGATOR_PLATFORM: &str = "Linux x86_64";
++#[cfg(target_os = "macos")]
++pub const DEFAULT_NAVIGATOR_PLATFORM: &str = "MacIntel";
++#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+ pub const DEFAULT_NAVIGATOR_PLATFORM: &str = "Win32";
+ pub const DEFAULT_NAVIGATOR_APP_CODE_NAME: &str = "Mozilla";
+ pub const DEFAULT_NAVIGATOR_APP_NAME: &str = "Netscape";
+diff --git a/moli-webapi/src/webgl.rs b/moli-webapi/src/webgl.rs
+index 3972848..9111340 100644
+--- a/moli-webapi/src/webgl.rs
++++ b/moli-webapi/src/webgl.rs
+@@ -731,13 +731,15 @@ pub fn webgl_get_parameter_callback<'s>(
+         0x0D52..=0x0D55 => rv.set(v8::Integer::new(scope, 8).into()),
+         0x0D56 => rv.set(v8::Integer::new(scope, 24).into()),
+         0x0D57 => rv.set(v8::Integer::new(scope, 0).into()),
+-        0x0D33 | 0x84E8 | 0x851C => rv.set(v8::Integer::new(scope, 4096).into()),
++        0x0D33 | 0x84E8 | 0x851C => rv.set(v8::Integer::new(scope, 16384).into()),
+         0x8869 => rv.set(v8::Integer::new(scope, 16).into()),
+         0x8872 | 0x8B4C => rv.set(v8::Integer::new(scope, 8).into()),
+         0x8B4D => rv.set(v8::Integer::new(scope, 16).into()),
+         0x8DFB..=0x8DFD => rv.set(v8::Integer::new(scope, 128).into()),
+-        0x1F00 | 0x9245 => rv.set(v8::String::empty(scope).into()),
+-        0x1F01 | 0x9246 => rv.set(v8::String::empty(scope).into()),
++        0x1F00 => rv.set(v8str(scope, "WebKit").into()),
++        0x1F01 => rv.set(v8str(scope, "WebKit WebGL").into()),
++        0x9245 => rv.set(v8str(scope, "Google Inc. (Intel)").into()),
++        0x9246 => rv.set(v8str(scope, "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)").into()),
+         0x1F02 => rv.set(v8::String::new(scope, "WebGL 1.0").unwrap().into()),
+         0x8B8C => rv.set(v8::String::new(scope, "WebGL GLSL ES 1.0").unwrap().into()),
+         _ => rv.set(v8::null(scope).into()),
+@@ -781,13 +783,14 @@ pub fn webgl2_get_parameter_callback<'s>(
+         0x8A34 => rv.set(v8::Integer::new(scope, 256).into()),
+         0x1F00 => rv.set(v8str(scope, "WebKit").into()),
+         0x1F01 => rv.set(v8str(scope, "WebKit WebGL").into()),
+-        0x9245 | 0x9246 => rv.set(v8::String::empty(scope).into()),
++        0x9245 => rv.set(v8str(scope, "Google Inc. (Intel)").into()),
++        0x9246 => rv.set(v8str(scope, "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630 (CFL GT2), OpenGL 4.6)").into()),
+         0x1F02 => rv.set(v8str(scope, "WebGL 2.0 (OpenGL ES 3.0 Chromium)").into()),
+         0x8B8C => {
+             rv.set(v8str(scope, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)").into())
+         }
+         0x86A3 => rv.set(webgl_uint32_array(scope, &[])),
+-        0x0D33 | 0x84E8 | 0x851C => rv.set(v8::Integer::new(scope, 8192).into()),
++        0x0D33 | 0x84E8 | 0x851C => rv.set(v8::Integer::new(scope, 16384).into()),
+         0x0D3A => rv.set(webgl_int32_array(scope, &WEBGL_MAX_VIEWPORT_DIMS)),
+         0x0D52..=0x0D55 => rv.set(v8::Integer::new(scope, 8).into()),
+         0x0D56 => rv.set(v8::Integer::new(scope, 24).into()),
