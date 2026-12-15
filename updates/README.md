@@ -4,6 +4,7 @@ This folder tracks every major architectural upgrade, per-release changelog, and
 
 | Document | Purpose |
 |---|---|
+| [`v0.6.4-solver-cdp-teardown.md`](./v0.6.4-solver-cdp-teardown.md) | `v0.6.4` Instant hCaptcha/reCAPTCHA classification & fast-fail, CDP `Target.closeTarget` cross-site teardown, `network_log`/`network_body` dedup & clean `res_*` handling, zero `window` Symbol residue & native WebGL fast-path |
 | [`v0.6.3-creepjs-parity-and-teardown.md`](./v0.6.3-creepjs-parity-and-teardown.md) | `v0.6.3` CreepJS `25% / 0% / 0%` parity with CloakBrowser, cross-site Tier 3 renderer teardown, honest non-HeadlessChrome Tier 3 UA, native `TZ` Worker propagation, CDP buffer caps, `new_tab` routing & CAPTCHA fast-fail |
 | [`v0.6.2-ram-optimization.md`](./v0.6.2-ram-optimization.md) | `v0.6.2` Peak RAM optimization: single-browser-resident policy, lean headless Tier 3 Chromium flags, opt-in JS net tap (native `fetch.toString()`), and Tier 3 SPA hydration settle |
 | [`v0.6.1-creepjs-stealth.md`](./v0.6.1-creepjs-stealth.md) | `v0.6.1` CreepJS `0% headless` fix: coherent `availHeight`/`outerHeight`/`innerHeight`, `Proxy(nativeToString)`, and blob `Worker` OS sync |

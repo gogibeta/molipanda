@@ -149,7 +149,7 @@ const PROBE_JS: &str = r#"(() => {
   const sitekey = sitekeyEl ? (sitekeyEl.getAttribute('data-sitekey') || '') : '';
 
   // A DOM widget, not merely a passive Cloudflare telemetry script.
-  const widgetEl = document.querySelector('.cf-turnstile, .cf-turnstile-wrapper, [data-sitekey], input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
+  const widgetEl = document.querySelector('.cf-turnstile, .cf-turnstile-wrapper, input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]');
   const hasWidget = Boolean(widgetEl);
   const managedTitle = /^(just a moment|please wait|checking your browser|attention required|verify you are human|one more step|security check)/i.test(title);
   const managedBody = /performing security verification|checking your browser|verify you are human|this website uses a security service to protect against|enable javascript and cookies to continue/i.test(lowBody);
@@ -164,21 +164,21 @@ const PROBE_JS: &str = r#"(() => {
 
   let kind = '';
   let vendor = '';
-  if (cfScript || hasWidget || managed) {
-    vendor = 'cloudflare';
-    kind = managed ? 'cf-managed' : 'turnstile';
+  if (html.includes('hcaptcha.com') || document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]')) {
+    vendor = 'hcaptcha'; kind = 'hcaptcha';
+  } else if (html.includes('recaptcha') || document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]')) {
+    vendor = 'google'; kind = 'recaptcha';
+  } else if (url.includes('/sorry/') || lowBody.includes('unusual traffic from your computer network')) {
+    vendor = 'google'; kind = 'google_sorry';
   } else if (document.querySelector('altcha-widget, input[name="altcha"]') || html.includes('altcha-widget')) {
     vendor = 'altcha'; kind = 'altcha';
   } else if (document.querySelector('.frc-captcha, input[name="frc-captcha-response"], input[name="frc-captcha-solution"]') || html.includes('friendlycaptcha.com')) {
     vendor = 'friendlycaptcha'; kind = 'friendly-captcha';
   } else if (document.querySelector('cap-widget') || html.includes('<cap-widget')) {
     vendor = 'cap'; kind = 'cap';
-  } else if (html.includes('hcaptcha.com') || document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]')) {
-    vendor = 'hcaptcha'; kind = 'hcaptcha';
-  } else if (html.includes('recaptcha') || document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]')) {
-    vendor = 'google'; kind = 'recaptcha';
-  } else if (url.includes('/sorry/') || lowBody.includes('unusual traffic from your computer network')) {
-    vendor = 'google'; kind = 'google_sorry';
+  } else if (cfScript || hasWidget || managed) {
+    vendor = 'cloudflare';
+    kind = managed ? 'cf-managed' : 'turnstile';
   } else if (html.includes('geo.captcha-delivery.com') || html.includes('datadome')) {
     vendor = 'datadome'; kind = 'datadome';
   } else if (html.includes('perimeterx') || html.includes('_pxhd')) {

@@ -7,7 +7,6 @@
 /// 5. Automation flag suppression & Function.prototype.toString native masking
 pub const STEALTH_INIT_SCRIPT: &str = r#"
 (() => {
-  const __MP_GUARD = Symbol.for('mp_s'); if (window[__MP_GUARD]) return;
   // Replaced by MoliProcess with the real host OS (linux / macos / windows).
   const TARGET_OS = '__MP_TARGET_OS__';
   const IS_LINUX = TARGET_OS === 'linux';
@@ -15,7 +14,6 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
   const PLATFORM_NAME = IS_LINUX ? 'Linux' : (IS_MAC ? 'macOS' : 'Windows');
   const PLATFORM_STR = IS_LINUX ? 'Linux x86_64' : (IS_MAC ? 'MacIntel' : 'Win32');
   const PLATFORM_VERSION = IS_LINUX ? '6.8.0' : (IS_MAC ? '14.0.0' : '19.0.0');
-  Object.defineProperty(window, __MP_GUARD, { value: true, enumerable: false });
 
   const nativeToString = Function.prototype.toString;
   const maskedFns = new WeakSet();
@@ -167,8 +165,22 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
         } }).getExtension, 'getExtension');
       }
     };
-    if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
-    if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
+    // v0.6.4: Only wrap WebGL getParameter when the engine returns empty or SwiftShader/llvmpipe;
+    // when the engine already exposes a native GPU string (patched Moli or Tier 3 Chromium), keep getParameter 100% native.
+    let needsWebglPatch = true;
+    try {
+      const c = document.createElement('canvas');
+      const g = c && (c.getContext('webgl') || c.getContext('experimental-webgl'));
+      if (g) {
+        const dbg = g.getExtension('WEBGL_debug_renderer_info');
+        const ren = dbg ? String(g.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : String(g.getParameter(37446) || '');
+        if (ren && !/swiftshader|llvmpipe|software/i.test(ren)) needsWebglPatch = false;
+      }
+    } catch (_) {}
+    if (needsWebglPatch) {
+      if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
+      if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
+    }
   } catch (_) {}
 
   // 5. Realistic screen.availHeight (desktop taskbar offset)

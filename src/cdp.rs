@@ -588,9 +588,26 @@ impl BrowserController {
                 .ok_or_else(|| anyhow!("No active tab to close"))?,
         };
 
+        // v0.6.4: Use CDP Target.closeTarget first (works reliably on Chromium 156+ where
+        // HTTP GET /json/close can be ignored), then fall back to HTTP PUT/GET.
+        let mut closed_via_cdp = false;
+        if let Ok(sess) = self.active_session().await {
+            if sess
+                .send("Target.closeTarget", json!({ "targetId": target_id }))
+                .await
+                .is_ok()
+            {
+                closed_via_cdp = true;
+            }
+        }
         self.sessions.lock().await.remove(&target_id);
-        let endpoint = format!("{}/json/close/{}", self.http_base().await, target_id);
-        let _ = self.http.get(&endpoint).send().await;
+        if !closed_via_cdp {
+            let endpoint = format!("{}/json/close/{}", self.http_base().await, target_id);
+            let put_ok = self.http.put(&endpoint).send().await.map(|r| r.status().is_success()).unwrap_or(false);
+            if !put_ok {
+                let _ = self.http.get(&endpoint).send().await;
+            }
+        }
 
         // If we closed the active tab, switch to another remaining tab or open a blank one
         if self.active_tab_id().await.as_deref() == Some(target_id.as_str()) {
@@ -1390,7 +1407,17 @@ impl BrowserController {
             return out;
         })()"#).await {
             if let Ok(extra) = serde_json::from_value::<Vec<NetworkEntry>>(val) {
-                combined.extend(extra);
+                // v0.6.4: Deduplicate PerformanceResourceTiming res_* entries against real CDP entries
+                // so network_log never returns duplicate res_* IDs for URLs already tracked by CDP.
+                let mut seen_urls: std::collections::HashSet<String> =
+                    combined.iter().map(|e| e.url.clone()).collect();
+                for entry in extra {
+                    if entry.request_id.starts_with("res_") && seen_urls.contains(&entry.url) {
+                        continue;
+                    }
+                    seen_urls.insert(entry.url.clone());
+                    combined.push(entry);
+                }
             }
         }
         let filt = url_or_type_filter.map(|s| s.to_lowercase());
@@ -1419,6 +1446,18 @@ impl BrowserController {
 
     pub async fn network_body(&self, request_id: &str, max_chars: usize) -> Result<Value> {
         let cap = max_chars.clamp(256, 64000);
+        // v0.6.4: ResourceTiming-only res_* entries have no CDP response buffer
+        if request_id.starts_with("res_") {
+            return Ok(json!({
+                "request_id": request_id,
+                "unavailable": true,
+                "base64Encoded": false,
+                "total_len": 0,
+                "truncated": false,
+                "body": "",
+                "reason": "ResourceTiming-only entry has no buffered CDP response body; use a CDP request_id or enable MOLIPANDA_NET_TAP=1"
+            }));
+        }
         // Check Symbol-keyed fetch/XHR buffer first for mp_* request IDs
         if request_id.starts_with("mp_") {
             let rid_json = serde_json::to_string(request_id)?;
