@@ -220,6 +220,12 @@ impl MoliProcess {
         // challenge passes to new Worker(blobUrl), so the non-interactive proof
         // never runs. The patched Moli accepts it; set the flag defensively too.
         cmd.env("MOLI_DISABLE_TRUSTED_TYPES", "1");
+        if let Ok(tz) = std::env::var("MOLIPANDA_TIMEZONE") {
+            let tz = tz.trim();
+            if !tz.is_empty() {
+                cmd.env("TZ", tz);
+            }
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

@@ -632,7 +632,11 @@ pub async fn solve_current(browser: &BrowserController, opts: &SolveOptions) -> 
 
     // Out-of-process pure-Rust solver first: no browser work, usually a few
     // seconds, and the only backend that currently completes real sitekeys.
-    if crate::cfsolve::available() && (live.detected || wall) && !live.url.is_empty() {
+    let is_cf_kind = matches!(
+        live.kind.as_str(),
+        "turnstile" | "interstitial" | "cf-managed" | "cloudflare" | ""
+    );
+    if crate::cfsolve::available() && is_cf_kind && (live.detected || wall) && !live.url.is_empty() {
         report = crate::cfsolve::attempt(
             browser,
             &live.url,
@@ -831,11 +835,11 @@ async fn collect_result(browser: &BrowserController, opts: &SolveOptions) -> Sol
             clearance_at = None;
         }
 
-        // v0.6.0: Fast-fail on hCaptcha / reCAPTCHA image-grid challenges when no paid API
-        // key is configured instead of burning 30-45s clicking 8 times.
+        // v0.6.3: Fast-fail on hCaptcha / reCAPTCHA / google_sorry image-grid challenges
+        // when no paid API key is configured (<=1 click / <=3s instead of burning 30-45s).
         if matches!(p.kind.as_str(), "hcaptcha" | "recaptcha" | "google_sorry")
             && !crate::captcha_api::enabled()
-            && (clicks >= 2 || started.elapsed() > Duration::from_secs(8))
+            && (clicks >= 1 || started.elapsed() > Duration::from_secs(3))
         {
             return SolveResult {
                 solved: false,

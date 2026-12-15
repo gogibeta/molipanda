@@ -18,7 +18,6 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::{Child, Command};
 
-use crate::stealth::DEFAULT_USER_AGENT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -329,6 +328,7 @@ impl MediaBrowserProcess {
             .arg("--disk-cache-size=16777216")
             .arg("--media-cache-size=16777216")
             .arg("--renderer-process-limit=2")
+            .arg("--disable-back-forward-cache")
             // Stealth baseline
             .arg("--disable-blink-features=AutomationControlled");
 
@@ -385,8 +385,22 @@ impl MediaBrowserProcess {
             cmd.arg(format!("--proxy-server={}", proxy));
         }
 
-        let ua = cfg.user_agent.as_deref().unwrap_or(DEFAULT_USER_AGENT);
-        cmd.arg(format!("--user-agent={}", ua));
+        // v0.6.3: Use explicit UA if provided; otherwise in headless mode derive a clean
+        // non-HeadlessChrome UA matching the exact installed Chromium major version so
+        // User-Agent, Sec-CH-UA, and JS engine features stay 100% honest and consistent.
+        if let Some(ref ua) = cfg.user_agent {
+            cmd.arg(format!("--user-agent={}", ua));
+        } else if effective_mode == MediaDisplayMode::Headless {
+            if let Some(ua) = detect_clean_chromium_ua(&bin) {
+                cmd.arg(format!("--user-agent={}", ua));
+            }
+        }
+        if let Ok(tz) = std::env::var("MOLIPANDA_TIMEZONE") {
+            let tz = tz.trim();
+            if !tz.is_empty() {
+                cmd.env("TZ", tz);
+            }
+        }
 
         if let Some(ref app_url) = cfg.app_url {
             cmd.arg(format!("--app={}", app_url));
@@ -560,3 +574,34 @@ pub const GOOGLE_MEET_OPTIMIZE_JS: &str = r#"(function() {
     total_video_elements: videos.length
   };
 })()"#;
+
+/// Detect the installed Chromium/Chrome major version via `--version` and build a
+/// clean, platform-native User-Agent without the `HeadlessChrome/` marker.
+fn detect_clean_chromium_ua(binary: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let major = text
+        .split_whitespace()
+        .find_map(|tok| {
+            let first = tok.split(".").next()?;
+            if first.len() >= 2 && first.chars().all(|c| c.is_ascii_digit()) && tok.contains(".") {
+                Some(first.to_string())
+            } else {
+                None
+            }
+        })?;
+    #[cfg(target_os = "macos")]
+    let os_part = "Macintosh; Intel Mac OS X 10_15_7";
+    #[cfg(target_os = "windows")]
+    let os_part = "Windows NT 10.0; Win64; x64";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let os_part = "X11; Linux x86_64";
+    Some(format!(
+        "Mozilla/5.0 ({os_part}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    ))
+}

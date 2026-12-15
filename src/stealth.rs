@@ -7,7 +7,7 @@
 /// 5. Automation flag suppression & Function.prototype.toString native masking
 pub const STEALTH_INIT_SCRIPT: &str = r#"
 (() => {
-  if (window.__mp_stealth_applied) return;
+  const __MP_GUARD = Symbol.for('mp_s'); if (window[__MP_GUARD]) return;
   // Replaced by MoliProcess with the real host OS (linux / macos / windows).
   const TARGET_OS = '__MP_TARGET_OS__';
   const IS_LINUX = TARGET_OS === 'linux';
@@ -15,7 +15,7 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
   const PLATFORM_NAME = IS_LINUX ? 'Linux' : (IS_MAC ? 'macOS' : 'Windows');
   const PLATFORM_STR = IS_LINUX ? 'Linux x86_64' : (IS_MAC ? 'MacIntel' : 'Win32');
   const PLATFORM_VERSION = IS_LINUX ? '6.8.0' : (IS_MAC ? '14.0.0' : '19.0.0');
-  Object.defineProperty(window, '__mp_stealth_applied', { value: true, enumerable: false });
+  Object.defineProperty(window, __MP_GUARD, { value: true, enumerable: false });
 
   const nativeToString = Function.prototype.toString;
   const maskedFns = new WeakSet();
@@ -26,22 +26,7 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     } catch (_) {}
     return fn;
   };
-  try {
-    const patchedToString = new Proxy(nativeToString, {
-      apply(target, thisArg, args) {
-        if (maskedFns.has(thisArg)) {
-          return `function ${thisArg.name || ''}() { [native code] }`;
-        }
-        return Reflect.apply(target, thisArg, args);
-      }
-    });
-    maskedFns.add(patchedToString);
-    Object.defineProperty(Function.prototype, 'toString', {
-      value: patchedToString,
-      writable: true,
-      configurable: true
-    });
-  } catch (_) {}
+  // v0.6.3: Leave Function.prototype.toString 100% native (eliminates hasToStringProxy stealth lie)
 
   // 1. Suppress navigator.webdriver cleanly with Chrome-native enumerable descriptor
   try {
@@ -159,7 +144,7 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     const patchWebGL = (proto) => {
       if (!proto || !proto.getParameter) return;
       const origGetParam = proto.getParameter;
-      proto.getParameter = maskFn(function getParameter(param) {
+      proto.getParameter = maskFn(({ getParameter(param) {
         // 0x1F00 VENDOR / 0x1F01 RENDERER are the non-debug strings every real
         // Chromium returns; leaving them empty while spoofing only the debug
         // ones is a strong headless tell.
@@ -168,10 +153,10 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
         if (param === 37445) return VENDOR;
         if (param === 37446) return RENDERER;
         return origGetParam.call(this, param);
-      }, 'getParameter');
+      } }).getParameter, 'getParameter');
       if (proto.getExtension) {
         const origGetExt = proto.getExtension;
-        proto.getExtension = maskFn(function getExtension(name) {
+        proto.getExtension = maskFn(({ getExtension(name) {
           if (name === 'WEBGL_debug_renderer_info') {
             return origGetExt.call(this, name) || {
               UNMASKED_VENDOR_WEBGL: 37445,
@@ -179,7 +164,7 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
             };
           }
           return origGetExt.call(this, name);
-        }, 'getExtension');
+        } }).getExtension, 'getExtension');
       }
     };
     if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
@@ -334,6 +319,13 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
           enumerable: true,
           configurable: true,
         });
+        if (typeof VisualViewport !== 'undefined' && VisualViewport.prototype) {
+          Object.defineProperty(VisualViewport.prototype, 'height', {
+            get: maskFn(() => targetInner, 'get height'),
+            enumerable: true,
+            configurable: true,
+          });
+        }
       }
     }
   } catch (_) {}

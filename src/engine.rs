@@ -297,6 +297,31 @@ impl EngineRouter {
             }
         }
 
+        // 1b. Cross-site Tier 3 renderer teardown: when staying on Tier 3 Media and navigating
+        //     to a different origin (e.g. youtube.com -> open.spotify.com), open a fresh blank tab
+        //     and close the previous tab first so Chromium immediately reaps the old renderer process.
+        if active == ActiveTier::Media && self.active_tier().await == ActiveTier::Media {
+            let new_host = extract_host(&url.to_lowercase()).map(|s| s.to_string());
+            if let Some(nh) = new_host {
+                let cur_url = ctrl
+                    .eval("location.href")
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_str().map(|s| s.to_lowercase()))
+                    .unwrap_or_default();
+                let old_host = extract_host(&cur_url).map(|s| s.to_string());
+                if let Some(oh) = old_host {
+                    if oh != nh && !cur_url.starts_with("about:") {
+                        if let Some(old_id) = ctrl.active_tab_id().await {
+                            if ctrl.new_tab(Some("about:blank")).await.is_ok() {
+                                let _ = ctrl.close_tab(Some(&old_id)).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. Attempt navigation on the currently active engine
         match ctrl.goto(url).await {
             Ok(mut nav) => {

@@ -337,9 +337,6 @@ impl McpServer {
                 if let Some(fb) = nav.get("fallback") {
                     out["fallback"] = fb.clone();
                 }
-                if let Some(dem) = nav.get("demoted") {
-                    out["demoted"] = dem.clone();
-                }
                 Ok(out.to_string())
             }
             "engine_status" => {
@@ -391,6 +388,13 @@ impl McpServer {
             }
             "new_tab" => {
                 let url = args.get("url").and_then(|v| v.as_str());
+                if let (Some(u), Some(ref router)) = (url, &self.router) {
+                    if !u.is_empty() && !u.starts_with("about:") {
+                        let tab = browser.new_tab(Some("about:blank")).await?;
+                        let nav = router.smart_goto(browser, u).await?;
+                        return Ok(json!({ "tab": tab, "nav": nav }).to_string());
+                    }
+                }
                 let tab = browser.new_tab(url).await?;
                 Ok(serde_json::to_string(&tab)?)
             }

@@ -304,7 +304,16 @@ impl CdpSession {
         let _ = session.send("Page.enable", json!({})).await;
         let _ = session.send("Runtime.enable", json!({})).await;
         let _ = session.send("Log.enable", json!({})).await;
-        let _ = session.send("Network.enable", json!({})).await;
+        let _ = session
+            .send(
+                "Network.enable",
+                json!({
+                    "maxTotalBufferSize": 33554432,
+                    "maxResourceBufferSize": 4194304,
+                    "maxPostDataSize": 1048576
+                }),
+            )
+            .await;
         let _ = session.send("DOM.enable", json!({})).await;
 
         // v0.6.0: Optional timezone override (fixes datacenter UTC leak on US/EU IPs)
