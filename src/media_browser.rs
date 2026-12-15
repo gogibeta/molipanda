@@ -324,17 +324,37 @@ impl MediaBrowserProcess {
             .arg("--disable-client-side-phishing-detection")
             .arg("--metrics-recording-only")
             .arg("--disable-dev-shm-usage")
-            .arg("--disable-features=Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion")
-            .arg(format!("--js-flags=--max-old-space-size={}", cfg.max_old_space_mb))
-            // Anti-throttling & WebRTC/media readiness (Google Meet, Zoom, YouTube)
-            .arg("--disable-background-timer-throttling")
-            .arg("--disable-renderer-backgrounding")
-            .arg("--disable-backgrounding-occluded-windows")
-            .arg("--autoplay-policy=no-user-gesture-required")
-            .arg("--use-fake-ui-for-media-stream")
-            .arg("--use-fake-device-for-media-stream")
+            .arg("--disable-crash-reporter")
+            .arg("--disable-breakpad")
+            .arg("--disk-cache-size=16777216")
+            .arg("--media-cache-size=16777216")
+            .arg("--renderer-process-limit=2")
             // Stealth baseline
             .arg("--disable-blink-features=AutomationControlled");
+
+        let is_live_media_session = !matches!(effective_mode, MediaDisplayMode::Headless)
+            || cfg.audio_sink
+            || std::env::var("MOLIPANDA_MEDIA_ANTI_THROTTLE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+
+        if is_live_media_session {
+            // Live Meet / OBS / VirtualDisplay / NativeWindow: keep audio service & full playback
+            cmd.arg("--disable-features=Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,BackForwardCache,SpareRendererForSitePerProcess,InterestFeedContentSuggestions,AutofillServerCommunication,CertificateTransparencyComponentUpdater")
+                .arg(format!("--js-flags=--max-old-space-size={}", cfg.max_old_space_mb))
+                .arg("--disable-background-timer-throttling")
+                .arg("--disable-renderer-backgrounding")
+                .arg("--disable-backgrounding-occluded-windows")
+                .arg("--autoplay-policy=no-user-gesture-required")
+                .arg("--use-fake-ui-for-media-stream")
+                .arg("--use-fake-device-for-media-stream");
+        } else {
+            // Headless Tier 3 fallback: strip BFCache, spare renderer, out-of-process audio,
+            // and eager video autoplay to cut peak RAM without breaking JS/SPA rendering.
+            let headless_heap = cfg.max_old_space_mb.min(192);
+            cmd.arg("--disable-features=Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,BackForwardCache,SpareRendererForSitePerProcess,InterestFeedContentSuggestions,AutofillServerCommunication,CertificateTransparencyComponentUpdater,MediaFeeds,AudioServiceOutOfProcess")
+                .arg(format!("--js-flags=--max-old-space-size={}", headless_heap));
+        }
 
         // Sandbox handling on root/container environments
         if cfg!(target_os = "linux") {
@@ -345,7 +365,7 @@ impl MediaBrowserProcess {
             MediaDisplayMode::Headless => {
                 cmd.arg("--headless=new");
                 if !cfg.gpu {
-                    cmd.arg("--disable-gpu");
+                    cmd.arg("--disable-gpu").arg("--in-process-gpu");
                 }
             }
             MediaDisplayMode::VirtualDisplay | MediaDisplayMode::NativeWindow => {

@@ -164,12 +164,14 @@ pub const MOLI_INCOMPATIBILITY_PROBE_JS: &str = r#"(function() {
     return { needs_fallback: true, reason: 'video_decode_unavailable_in_moli' };
   }
 
-  // Reactive WAF / Akamai / empty hydrated SPA fallback (e.g. eBay 206B block, Target blank shell)
+  // Reactive WAF / Akamai / empty hydrated SPA fallback (e.g. eBay block, Target blank shell)
   const trimmedTxt = txt.trim();
-  if (trimmedTxt.length < 260) {
+  if (trimmedTxt.length < 420) {
     const wafHit =
       (combined.includes('access denied') && combined.includes('reference #')) ||
       combined.includes('pardon our interruption') ||
+      combined.includes('please verify yourself') ||
+      combined.includes('security measure') ||
       combined.includes('edgesuite.net') ||
       combined.includes('you do not have permission to access');
     if (wafHit) {
@@ -271,6 +273,7 @@ impl EngineRouter {
                         .switch_to_media(ctrl, Some(url), &reason)
                         .await?;
                     let mut nav = ctrl.goto(url).await?;
+                    Self::settle_media_spa(ctrl).await;
                     if let Some(obj) = nav.as_object_mut() {
                         obj.insert("engine".into(), json!("media"));
                         obj.insert("fallback".into(), fb);
@@ -318,6 +321,7 @@ impl EngineRouter {
                             {
                                 let fb = self.switch_to_media(ctrl, Some(url), &reason).await?;
                                 let mut nav2 = ctrl.goto(url).await?;
+                                Self::settle_media_spa(ctrl).await;
                                 if let Some(obj) = nav2.as_object_mut() {
                                     obj.insert("engine".into(), json!("media"));
                                     obj.insert("fallback".into(), fb);
@@ -373,10 +377,23 @@ impl EngineRouter {
     ) -> Result<Value> {
         // Export cookies while still attached to Moli (best-effort)
         let saved_cookies = ctrl.get_cookies().await.ok();
+        let keep_moli = std::env::var("MOLIPANDA_KEEP_MOLI_ON_ESCALATE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
 
-        let (media_base, media_info, prev_tier) = {
+        let (media_base, media_info, prev_tier, moli_stopped) = {
             let mut g = self.inner.lock().await;
             let prev = g.active;
+            // v0.6.2: Single-browser-resident policy — shut down Tier 1 Moli before
+            // spawning Tier 3 Chromium so accumulated Moli RAM (~75-400 MB) never stacks
+            // on top of Chromium's peak footprint.
+            let mut stopped_moli = false;
+            if !keep_moli {
+                if let Some(mut m) = g.moli.take() {
+                    m.shutdown().await;
+                    stopped_moli = true;
+                }
+            }
             if g.media.is_none() {
                 let media = MediaBrowserProcess::spawn(g.media_cfg.clone()).await?;
                 g.media = Some(media);
@@ -390,7 +407,7 @@ impl EngineRouter {
                 url: target_url.unwrap_or("").to_string(),
                 reason: reason.to_string(),
             });
-            (base, info, prev)
+            (base, info, prev, stopped_moli)
         };
 
         ctrl.switch_backend(media_base).await?;
@@ -416,9 +433,26 @@ impl EngineRouter {
             "from": prev_tier,
             "to": "media",
             "reason": reason,
+            "moli_stopped": moli_stopped,
             "migrated_cookies": migrated_cookies,
             "media_browser": media_info
         }))
+    }
+
+    /// Brief bounded hydration settle (up to 1.8s) for heavy Tier 3 SPAs like YouTube Home
+    /// whose initial `domcontentloaded` body is an empty Polymer shell.
+    async fn settle_media_spa(ctrl: &BrowserController) {
+        for _ in 0..12 {
+            if let Ok(len) = ctrl
+                .eval("document.body ? document.body.innerText.trim().length : 0")
+                .await
+            {
+                if len.as_u64().unwrap_or(0) >= 120 {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
     }
 
     /// Switch back to Tier 1 (Moli) to reclaim RAM once heavy media/Meet work is finished.

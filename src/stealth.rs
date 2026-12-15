@@ -395,8 +395,9 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     }
   } catch (_) {}
 
-  // Invisible Symbol-keyed DevTools fetch/XHR ring buffer (capped at 200, max 16KB body)
-  try {
+  // Optional Symbol-keyed DevTools fetch/XHR ring buffer (opt-in via MOLIPANDA_NET_TAP=1;
+  // off by default in v0.6.2 to save ~3.2MB/doc heap + eliminate window.fetch.toString leak)
+  if (__MP_NET_TAP__) try {
     const SYM = Symbol.for('__mp_net');
     if (!window[SYM]) {
       const buf = [];

@@ -204,7 +204,12 @@ impl MoliProcess {
         let mut stealth_script_path = None;
         if cfg.stealth {
             let tmp_path = std::env::temp_dir().join(format!("molipanda_stealth_{}.js", port));
-            let script = STEALTH_INIT_SCRIPT.replace("__MP_TARGET_OS__", std::env::consts::OS);
+            let net_tap = std::env::var("MOLIPANDA_NET_TAP")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            let script = STEALTH_INIT_SCRIPT
+                .replace("__MP_TARGET_OS__", std::env::consts::OS)
+                .replace("__MP_NET_TAP__", if net_tap { "true" } else { "false" });
             std::fs::write(&tmp_path, script)
                 .context("Failed to write stealth init script")?;
             cmd.arg("--document-start-script-file").arg(&tmp_path);

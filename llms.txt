@@ -1,4 +1,4 @@
-# MoliPanda (`v0.6.1`) — Complete LLM & AI Agent Reference
+# MoliPanda (`v0.6.2`) — Complete LLM & AI Agent Reference
 
 > MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
 

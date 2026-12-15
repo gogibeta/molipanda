@@ -1,4 +1,4 @@
-# MoliPanda (`v0.6.1`)
+# MoliPanda (`v0.6.2`)
 
 **MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
