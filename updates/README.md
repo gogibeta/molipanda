@@ -4,6 +4,7 @@ This folder tracks every major architectural upgrade, per-release changelog, and
 
 | Document | Purpose |
 |---|---|
+| [`v0.6.1-creepjs-stealth.md`](./v0.6.1-creepjs-stealth.md) | `v0.6.1` CreepJS `0% headless` fix: coherent `availHeight`/`outerHeight`/`innerHeight`, `Proxy(nativeToString)`, and blob `Worker` OS sync |
 | [`v0.6.0-perf-stealth-fixes.md`](./v0.6.0-perf-stealth-fixes.md) | Complete `v0.6.0` changelog: 4-phase performance, auto-demote RAM reclaim, CreepJS stealth fixes, `--wait-until`/`--block-trackers`/`--timezone`, `ffprobe` & stream EOF exit, and DevTools/solver polish |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Super-level **3-Tier Hybrid Pure-Rust Browser Architecture** (Moli + Direct Stream Fast-Path + Hardened Chromium Fallback), universal fallback state machine, cookie migration, and module map |
 | [`v0.5.0-hybrid-engine.md`](./v0.5.0-hybrid-engine.md) | Complete `v0.5.0` changelog: every new/modified file, CLI flags, 7 new MCP tools, env vars, and live test results |

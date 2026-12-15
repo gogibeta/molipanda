@@ -27,14 +27,20 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     return fn;
   };
   try {
-    const patchedToString = function toString() {
-      if (maskedFns.has(this)) {
-        return `function ${this.name || ''}() { [native code] }`;
+    const patchedToString = new Proxy(nativeToString, {
+      apply(target, thisArg, args) {
+        if (maskedFns.has(thisArg)) {
+          return `function ${thisArg.name || ''}() { [native code] }`;
+        }
+        return Reflect.apply(target, thisArg, args);
       }
-      return nativeToString.call(this);
-    };
+    });
     maskedFns.add(patchedToString);
-    Function.prototype.toString = patchedToString;
+    Object.defineProperty(Function.prototype, 'toString', {
+      value: patchedToString,
+      writable: true,
+      configurable: true
+    });
   } catch (_) {}
 
   // 1. Suppress navigator.webdriver cleanly with Chrome-native enumerable descriptor
@@ -180,20 +186,16 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
   } catch (_) {}
 
-  // 5. Realistic screen.availHeight without EVER creating innerHeight > outerHeight
+  // 5. Realistic screen.availHeight (desktop taskbar offset)
   try {
-    if (window.screen && window.screen.height > 100) {
-      const bar = IS_LINUX ? 27 : 40;
-      const curInner = window.innerHeight || 0;
-      // Only subtract taskbar when innerHeight already fits comfortably inside availHeight
-      if (window.screen.availHeight === window.screen.height && curInner <= window.screen.height - bar) {
-        const targetAvail = window.screen.height - bar;
-        Object.defineProperty(Screen.prototype, 'availHeight', {
-          get: maskFn(() => targetAvail, 'get availHeight'),
-          enumerable: true,
-          configurable: true,
-        });
-      }
+    if (window.screen && window.screen.height > 200 && window.screen.availHeight === window.screen.height) {
+      const bar = IS_LINUX ? 32 : 40;
+      const targetAvail = window.screen.height - bar;
+      Object.defineProperty(Screen.prototype, 'availHeight', {
+        get: maskFn(() => targetAvail, 'get availHeight'),
+        enumerable: true,
+        configurable: true,
+      });
     }
   } catch (_) {}
 
@@ -314,16 +316,82 @@ pub const STEALTH_INIT_SCRIPT: &str = r#"
     }
   } catch (_) {}
 
-  // 8c. Guarantee invariant: screen.height >= screen.availHeight >= outerHeight >= innerHeight
+  // 8c. Coherent desktop window chrome: screen.height > screen.availHeight >= outerHeight > innerHeight
   try {
-    const curInner = window.innerHeight || 0;
-    const targetOuter = Math.max(curInner, Math.min(window.outerHeight || curInner, window.screen.availHeight || curInner));
-    if (window.outerHeight < curInner || (window.outerHeight === window.screen.height && targetOuter >= curInner)) {
-      Object.defineProperty(window, 'outerHeight', {
-        get: maskFn(() => Math.max(window.innerHeight || 0, targetOuter), 'get outerHeight'),
-        enumerable: true,
-        configurable: true,
+    if (window.screen && window.screen.height > 200) {
+      const targetOuter = window.screen.availHeight;
+      if (window.outerHeight >= window.screen.height || window.outerHeight !== targetOuter) {
+        Object.defineProperty(window, 'outerHeight', {
+          get: maskFn(() => targetOuter, 'get outerHeight'),
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      if (window.innerHeight >= targetOuter) {
+        const targetInner = targetOuter - 85;
+        Object.defineProperty(window, 'innerHeight', {
+          get: maskFn(() => targetInner, 'get innerHeight'),
+          enumerable: true,
+          configurable: true,
+        });
+      }
+    }
+  } catch (_) {}
+
+  // 8d. Patch Worker blob scripts so WorkerGlobalScope matches main window OS/platform/userAgentData
+  try {
+    if (typeof window.Worker === 'function' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      const workerShim = `(() => {
+        try {
+          const p = ${JSON.stringify(PLATFORM_STR)};
+          if (typeof WorkerNavigator !== 'undefined') {
+            Object.defineProperty(WorkerNavigator.prototype, 'platform', { get: () => p, configurable: true });
+            const uaData = {
+              brands: [
+                { brand: 'Not:A-Brand', version: '99' },
+                { brand: 'Chromium', version: '154' },
+                { brand: 'Google Chrome', version: '154' }
+              ],
+              mobile: false,
+              platform: ${JSON.stringify(PLATFORM_NAME)},
+              getHighEntropyValues: async (hints) => {
+                const out = { brands: uaData.brands, mobile: false, platform: ${JSON.stringify(PLATFORM_NAME)} };
+                const all = { architecture: 'x86', bitness: '64', model: '', platformVersion: ${JSON.stringify(PLATFORM_VERSION)}, uaFullVersion: '154.0.0.0', wow64: false };
+                for (const h of (hints || [])) if (h in all) out[h] = all[h];
+                return out;
+              },
+              toJSON: () => ({ brands: uaData.brands, mobile: false, platform: ${JSON.stringify(PLATFORM_NAME)} })
+            };
+            Object.defineProperty(WorkerNavigator.prototype, 'userAgentData', { get: () => uaData, configurable: true });
+          }
+        } catch (_) {}
+      })();\n`;
+      const blobMap = new Map();
+      const origCreateObj = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = maskFn(function createObjectURL(obj) {
+        const u = origCreateObj(obj);
+        try {
+          if (obj instanceof Blob && (!obj.type || obj.type.includes('javascript') || obj.type.includes('text'))) {
+            blobMap.set(u, obj);
+          }
+        } catch (_) {}
+        return u;
+      }, 'createObjectURL');
+      const BaseWorker = window.Worker;
+      const PatchedWorker = new Proxy(BaseWorker, {
+        construct(target, args, newTarget) {
+          if (args.length > 0 && typeof args[0] === 'string' && blobMap.has(args[0])) {
+            try {
+              const origBlob = blobMap.get(args[0]);
+              const wrapped = new Blob([workerShim, origBlob], { type: 'application/javascript' });
+              args[0] = origCreateObj(wrapped);
+            } catch (_) {}
+          }
+          return Reflect.construct(target, args, newTarget);
+        }
       });
+      maskFn(PatchedWorker, 'Worker');
+      Object.defineProperty(window, 'Worker', { value: PatchedWorker, configurable: true, writable: true });
     }
   } catch (_) {}
 
