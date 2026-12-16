@@ -519,6 +519,7 @@ molipanda doctor
 - Full release notes: [`updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`](updates/v0.7.1-browsercontext-first-tab-and-network-responses.md)
 
 ### Detailed Architecture & Update Guides (`updates/`)
+- [`SKILL.md`](SKILL.md) — Drop-in Agent Skill covering all 44 MCP tools, 3-tier engine routing, `network_responses`, and zero-key Rakazo JEV/DREX control
 - [`updates/README.md`](updates/README.md) — Release & guide index (through `v0.7.2`)
 - [`updates/v0.7.2-rakazo-jev-drex-bridge.md`](updates/v0.7.2-rakazo-jev-drex-bridge.md) — `v0.7.2` Zero-key Rakazo JEV/DREX & context pruning bridge
 - [`updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`](updates/v0.7.1-browsercontext-first-tab-and-network-responses.md) — `v0.7.1` + `moli v1.1.32-mp.3` changelog & live verification
