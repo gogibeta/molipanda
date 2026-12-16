@@ -220,11 +220,8 @@ impl MoliProcess {
         // challenge passes to new Worker(blobUrl), so the non-interactive proof
         // never runs. The patched Moli accepts it; set the flag defensively too.
         cmd.env("MOLI_DISABLE_TRUSTED_TYPES", "1");
-        if let Ok(tz) = std::env::var("MOLIPANDA_TIMEZONE") {
-            let tz = tz.trim();
-            if !tz.is_empty() {
-                cmd.env("TZ", tz);
-            }
+        if let Some(tz) = resolve_effective_timezone().await {
+            cmd.env("TZ", tz);
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -292,4 +289,97 @@ impl Drop for MoliProcess {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// Resolve the effective IANA timezone for Moli and Tier 3 Chromium:
+/// 1. Explicit `MOLIPANDA_TIMEZONE` (`--timezone`) always wins.
+/// 2. If host OS is already non-UTC, inherit host timezone untouched.
+/// 3. If host OS is UTC (typical cloud VPS) and `MOLIPANDA_AUTO_TZ != "0"`,
+///    resolve the egress IP's IANA timezone once and cache it for 12 hours in
+///    `~/.cache/molipanda/tz_cache.json` (0ms on subsequent runs).
+pub async fn resolve_effective_timezone() -> Option<String> {
+    if let Ok(tz) = std::env::var("MOLIPANDA_TIMEZONE") {
+        let t = tz.trim();
+        if !t.is_empty() && !t.eq_ignore_ascii_case("auto") {
+            return Some(t.to_string());
+        }
+    }
+    if std::env::var("MOLIPANDA_AUTO_TZ").ok().as_deref() == Some("0") {
+        return None;
+    }
+    let force_auto = std::env::var("MOLIPANDA_TIMEZONE")
+        .ok()
+        .map(|v| v.trim().eq_ignore_ascii_case("auto"))
+        .unwrap_or(false);
+    if !force_auto && !host_is_utc() {
+        return None;
+    }
+
+    let cache_path = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("molipanda")
+        .join("tz_cache.json");
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let ts = v.get("ts").and_then(|x| x.as_u64()).unwrap_or(0);
+            if now_secs.saturating_sub(ts) < 12 * 3600 {
+                if let Some(tz) = v.get("timezone").and_then(|x| x.as_str()) {
+                    if !tz.is_empty() {
+                        return Some(tz.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(1200))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("http://ip-api.com/json/?fields=status,timezone")
+        .send()
+        .await
+        .ok()?;
+    let json: serde_json::Value = resp.json().await.ok()?;
+    if json.get("status").and_then(|v| v.as_str()) == Some("success") {
+        if let Some(tz) = json.get("timezone").and_then(|v| v.as_str()) {
+            if !tz.is_empty() && tz.contains('/') {
+                if let Some(parent) = cache_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(
+                    &cache_path,
+                    serde_json::json!({ "ts": now_secs, "timezone": tz }).to_string(),
+                );
+                return Some(tz.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn host_is_utc() -> bool {
+    if let Ok(tz) = std::env::var("TZ") {
+        let t = tz.trim().to_uppercase();
+        if !t.is_empty() {
+            return t == "UTC" || t == "ETC/UTC" || t == "GMT" || t == "Z";
+        }
+    }
+    if let Ok(etc_tz) = std::fs::read_to_string("/etc/timezone") {
+        let t = etc_tz.trim().to_uppercase();
+        if !t.is_empty() {
+            return t == "UTC" || t == "ETC/UTC" || t == "GMT";
+        }
+    }
+    if let Ok(link) = std::fs::read_link("/etc/localtime") {
+        let s = link.to_string_lossy().to_uppercase();
+        return s.ends_with("/UTC") || s.ends_with("/GMT") || s.ends_with("/UNIVERSAL");
+    }
+    false
 }

@@ -110,6 +110,17 @@ impl McpServer {
                 &["request_id"],
             ),
             tool_def(
+                "network_responses",
+                "Capture background API/JSON/XHR/Fetch responses behind a webpage matching optional wildcard URL patterns (e.g. ['*/api/*']) directly as parsed JSON — no HTML parsing required",
+                json!({
+                    "urls": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer" },
+                    "max_body_chars": { "type": "integer" },
+                    "parse_json": { "type": "boolean" }
+                }),
+                &[],
+            ),
+            tool_def(
                 "clear_devtools",
                 "Clear captured DevTools console and network buffers",
                 json!({}),
@@ -609,6 +620,18 @@ impl McpServer {
                 let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(8000) as usize;
                 let body = browser.network_body(rid, max_chars).await?;
                 Ok(serde_json::to_string_pretty(&body)?)
+            }
+            "network_responses" => {
+                let patterns: Vec<String> = args
+                    .get("urls")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+                let max_body_chars = args.get("max_body_chars").and_then(|v| v.as_u64()).unwrap_or(32000) as usize;
+                let parse_json = args.get("parse_json").and_then(|v| v.as_bool()).unwrap_or(true);
+                let out = browser.network_responses(&patterns, limit, max_body_chars, parse_json).await?;
+                Ok(serde_json::to_string_pretty(&out)?)
             }
             "clear_devtools" => {
                 browser.clear_devtools().await?;

@@ -691,12 +691,30 @@ impl BrowserController {
                     .await;
             }
         }
-        // Close any lingering default-context page targets (e.g. initial YouTube tab)
+        // Close any lingering default-context page / worker targets
         for tab in old_tabs {
             if tab.id != new_target_id {
                 let _ = browser_sess
                     .send("Target.closeTarget", json!({ "targetId": tab.id }))
                     .await;
+            }
+        }
+        if let Ok(tgts) = browser_sess.send("Target.getTargets", json!({})).await {
+            if let Some(infos) = tgts.get("targetInfos").and_then(|v| v.as_array()) {
+                for info in infos {
+                    let tid = info.get("targetId").and_then(|v| v.as_str()).unwrap_or("");
+                    let ttype = info.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let tctx = info.get("browserContextId").and_then(|v| v.as_str()).unwrap_or("");
+                    if !tid.is_empty()
+                        && tid != new_target_id
+                        && tctx != new_ctx_id
+                        && matches!(ttype, "page" | "service_worker" | "shared_worker")
+                    {
+                        let _ = browser_sess
+                            .send("Target.closeTarget", json!({ "targetId": tid }))
+                            .await;
+                    }
+                }
             }
         }
         Ok(())
@@ -1629,6 +1647,80 @@ impl BrowserController {
         }
     }
 
+    /// v0.7.1: Context.dev-style Network Responses API capture.
+    /// Captures background JSON/XHR/Fetch API responses matching optional `*` wildcard URL patterns
+    /// (or all JSON/API responses if `url_patterns` is empty) and returns them with parsed JSON.
+    pub async fn network_responses(
+        &self,
+        url_patterns: &[String],
+        limit: usize,
+        max_body_chars: usize,
+        parse_json: bool,
+    ) -> Result<Value> {
+        let cap_limit = limit.clamp(1, 50);
+        let entries = self.network_log(None, 200).await?;
+        let mut matched: Vec<NetworkEntry> = Vec::new();
+        for e in entries {
+            if e.failed || e.status == 0 {
+                continue;
+            }
+            let is_match = if url_patterns.is_empty() {
+                let mime = e.mime_type.to_lowercase();
+                let rt = e.resource_type.to_lowercase();
+                mime.contains("json")
+                    || mime.contains("graphql")
+                    || rt == "fetch"
+                    || rt == "xhr"
+                    || rt == "xmlhttprequest"
+                    || e.request_id.starts_with("mp_")
+            } else {
+                url_patterns.iter().any(|pat| wildcard_match(pat, &e.url))
+            };
+            if is_match {
+                matched.push(e);
+            }
+        }
+        if matched.len() > cap_limit {
+            matched = matched.split_off(matched.len() - cap_limit);
+        }
+
+        let mut responses = Vec::with_capacity(matched.len());
+        for e in matched {
+            let body_res = self.network_body(&e.request_id, max_body_chars).await;
+            let (body_str, is_b64, truncated, unavailable) = match body_res {
+                Ok(v) => (
+                    v.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    v.get("base64Encoded").and_then(|x| x.as_bool()).unwrap_or(false),
+                    v.get("truncated").and_then(|x| x.as_bool()).unwrap_or(false),
+                    v.get("unavailable").and_then(|x| x.as_bool()).unwrap_or(false),
+                ),
+                Err(_) => (String::new(), false, false, true),
+            };
+            let parsed_json: Value = if parse_json && !is_b64 && !body_str.trim().is_empty() {
+                serde_json::from_str::<Value>(&body_str).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            responses.push(json!({
+                "request_id": e.request_id,
+                "url": e.url,
+                "method": e.method,
+                "status": e.status,
+                "content_type": e.mime_type,
+                "resource_type": e.resource_type,
+                "encoding": if is_b64 { "base64" } else { "utf-8" },
+                "truncated": truncated,
+                "unavailable": unavailable,
+                "body": body_str,
+                "json": parsed_json
+            }));
+        }
+        Ok(json!({
+            "count": responses.len(),
+            "responses": responses
+        }))
+    }
+
     pub async fn clear_devtools(&self) -> Result<()> {
         let session = self.active_session().await?;
         session.console_buf.lock().await.clear();
@@ -2067,4 +2159,32 @@ impl BrowserController {
                 .await;
         }
     }
+}
+
+/// Case-insensitive `*` wildcard glob matcher for Context.dev-style URL pattern filtering.
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }

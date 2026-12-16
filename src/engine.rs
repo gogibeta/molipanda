@@ -444,6 +444,10 @@ impl EngineRouter {
         };
 
         ctrl.switch_backend(media_base).await?;
+        // v0.7.1: Immediately move the initial Tier 3 tab into an isolated BrowserContext
+        // (never navigate Chromium's default BrowserContext to YouTube/heavy sites, because
+        // the default BrowserContext cannot be disposed and retains ServiceWorkers/renderers).
+        let _ = ctrl.recycle_browser_context().await;
 
         // Re-hydrate cookies into Tier 3 (best-effort)
         let mut migrated_cookies = 0usize;

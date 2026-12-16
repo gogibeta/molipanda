@@ -395,11 +395,8 @@ impl MediaBrowserProcess {
                 cmd.arg(format!("--user-agent={}", ua));
             }
         }
-        if let Ok(tz) = std::env::var("MOLIPANDA_TIMEZONE") {
-            let tz = tz.trim();
-            if !tz.is_empty() {
-                cmd.env("TZ", tz);
-            }
+        if let Some(tz) = crate::moli::resolve_effective_timezone().await {
+            cmd.env("TZ", tz);
         }
 
         if let Some(ref app_url) = cfg.app_url {
