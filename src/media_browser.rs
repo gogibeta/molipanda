@@ -327,7 +327,7 @@ impl MediaBrowserProcess {
             .arg("--disable-breakpad")
             .arg("--disk-cache-size=16777216")
             .arg("--media-cache-size=16777216")
-            .arg("--renderer-process-limit=2")
+            // v0.7.0: Do not cap renderer processes to 2 so cross-site BrowserContext disposal cleanly reaps old heaps.
             .arg("--disable-back-forward-cache")
             // Stealth baseline
             .arg("--disable-blink-features=AutomationControlled");

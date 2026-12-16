@@ -302,7 +302,13 @@ impl CdpSession {
 
         // Enable core CDP domains including DevTools Console, Log, and Network
         let _ = session.send("Page.enable", json!({})).await;
-        let _ = session.send("Runtime.enable", json!({})).await;
+        // v0.7.0: Skip Runtime.enable when MOLIPANDA_SKIP_RUNTIME_ENABLE=1 (rebrowser/patchright anti-detection mode)
+        let skip_rt = std::env::var("MOLIPANDA_SKIP_RUNTIME_ENABLE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !skip_rt {
+            let _ = session.send("Runtime.enable", json!({})).await;
+        }
         let _ = session.send("Log.enable", json!({})).await;
         let _ = session
             .send(
@@ -620,6 +626,80 @@ impl BrowserController {
             }
         }
         Ok(target_id)
+    }
+
+    /// v0.7.0: Atomically tear down the previous origin's Tier 3 Chromium renderer,
+    /// ServiceWorkers, and V8 heap by creating a fresh isolated BrowserContext via the
+    /// browser-level CDP WebSocket (`/json/version`), opening a blank target in it, and
+    /// disposing all prior BrowserContexts + closing all prior page targets.
+    pub async fn recycle_browser_context(&self) -> Result<()> {
+        let base = self.http_base().await;
+        let ver: Value = self
+            .http
+            .get(format!("{}/json/version", base))
+            .send()
+            .await?
+            .json()
+            .await?;
+        let browser_ws = ver
+            .get("webSocketDebuggerUrl")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("No webSocketDebuggerUrl in /json/version"))?;
+
+        let browser_sess = CdpSession::connect(browser_ws, "__browser__".to_string()).await?;
+        let old_ctxs: Vec<String> = browser_sess
+            .send("Target.getBrowserContexts", json!({}))
+            .await
+            .ok()
+            .and_then(|v| v.get("browserContextIds").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let old_tabs = self.list_tabs().await.unwrap_or_default();
+
+        // Create a fresh isolated BrowserContext and a clean blank page inside it
+        let created = browser_sess
+            .send("Target.createBrowserContext", json!({ "disposeOnDetach": false }))
+            .await?;
+        let new_ctx_id = created
+            .get("browserContextId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("Missing browserContextId"))?
+            .to_string();
+
+        let new_tgt = browser_sess
+            .send(
+                "Target.createTarget",
+                json!({ "url": "about:blank", "browserContextId": new_ctx_id }),
+            )
+            .await?;
+        let new_target_id = new_tgt
+            .get("targetId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("Missing targetId"))?
+            .to_string();
+
+        // Attach to the fresh blank tab first so active_session is valid
+        self.sessions.lock().await.clear();
+        *self.active_session.lock().await = None;
+        self.attach_tab(&new_target_id).await?;
+
+        // Dispose all previous isolated contexts (atomically kills their renderers + SWs)
+        for ctx in old_ctxs {
+            if ctx != new_ctx_id {
+                let _ = browser_sess
+                    .send("Target.disposeBrowserContext", json!({ "browserContextId": ctx }))
+                    .await;
+            }
+        }
+        // Close any lingering default-context page targets (e.g. initial YouTube tab)
+        for tab in old_tabs {
+            if tab.id != new_target_id {
+                let _ = browser_sess
+                    .send("Target.closeTarget", json!({ "targetId": tab.id }))
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     pub async fn goto(&self, url: &str) -> Result<Value> {
@@ -1407,12 +1487,13 @@ impl BrowserController {
             return out;
         })()"#).await {
             if let Ok(extra) = serde_json::from_value::<Vec<NetworkEntry>>(val) {
-                // v0.6.4: Deduplicate PerformanceResourceTiming res_* entries against real CDP entries
-                // so network_log never returns duplicate res_* IDs for URLs already tracked by CDP.
+                // v0.7.0: Only emit PerformanceResourceTiming res_* fallback entries when CDP
+                // Network has captured nothing; avoids un-fetchable res_* noise on real pages.
+                let has_cdp = !combined.is_empty();
                 let mut seen_urls: std::collections::HashSet<String> =
                     combined.iter().map(|e| e.url.clone()).collect();
                 for entry in extra {
-                    if entry.request_id.starts_with("res_") && seen_urls.contains(&entry.url) {
+                    if entry.request_id.starts_with("res_") && (has_cdp || seen_urls.contains(&entry.url)) {
                         continue;
                     }
                     seen_urls.insert(entry.url.clone());
@@ -1530,7 +1611,20 @@ impl BrowserController {
                         }));
                     }
                 }
-                Err(cdp_err)
+                let err_s = cdp_err.to_string();
+                if err_s.contains("-32000") || err_s.contains("No resource with given identifier") || err_s.contains("No data found") {
+                    Ok(json!({
+                        "request_id": request_id,
+                        "unavailable": true,
+                        "base64Encoded": false,
+                        "total_len": 0,
+                        "truncated": false,
+                        "body": "",
+                        "reason": "Response body evicted or not buffered by CDP (blob/redirect/stale request)"
+                    }))
+                } else {
+                    Err(cdp_err)
+                }
             }
         }
     }

@@ -109,7 +109,8 @@ const PROBE_JS: &str = r#"(() => {
   const title = (document.title || '').trim();
   const url = location.href || '';
   const body = (document.body ? (document.body.innerText || document.body.textContent || '') : '').slice(0, 4000);
-  const html = (document.documentElement ? document.documentElement.innerHTML : '').slice(0, 50000).toLowerCase();
+  // v0.7.0: Zero-allocation DOM selector checks instead of serializing full documentElement.innerHTML on every goto()
+  const hasScriptOrFrame = (pat) => Boolean(document.querySelector(pat));
   const lowTitle = title.toLowerCase();
   const lowBody = body.toLowerCase();
 
@@ -154,34 +155,33 @@ const PROBE_JS: &str = r#"(() => {
   const managedTitle = /^(just a moment|please wait|checking your browser|attention required|verify you are human|one more step|security check)/i.test(title);
   const managedBody = /performing security verification|checking your browser|verify you are human|this website uses a security service to protect against|enable javascript and cookies to continue/i.test(lowBody);
   const hasOpt = typeof window._cf_chl_opt === 'object' && window._cf_chl_opt !== null;
-  const challengeMarker = Boolean(document.querySelector('#challenge-form, #challenge-stage, #cf-stage, #challenge-running, .cf-challenge-running, .cf-turnstile-wrapper, .turnstile-wrapper')) ||
-    /orchestrate\/chl_page|challenge-platform\/.*\/orchestrate/i.test(html);
+  const challengeMarker = Boolean(document.querySelector('#challenge-form, #challenge-stage, #cf-stage, #challenge-running, .cf-challenge-running, .cf-turnstile-wrapper, .turnstile-wrapper, script[src*="cdn-cgi/challenge-platform"]'));
   // _cf_chl_opt alone is passive telemetry on many normal pages. It only means
   // an interstitial when the page is still a challenge shell.
   const leanShell = hasOpt && body.trim().length < 1500;
   const managed = managedTitle || managedBody || challengeMarker || leanShell;
-  const cfScript = html.includes('challenges.cloudflare.com') || html.includes('_cf_chl_opt') || challengeMarker;
+  const cfScript = hasOpt || challengeMarker || hasScriptOrFrame('script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"]');
 
   let kind = '';
   let vendor = '';
-  if (html.includes('hcaptcha.com') || document.querySelector('.h-captcha, iframe[src*="hcaptcha.com"]')) {
+  if (hasScriptOrFrame('.h-captcha, iframe[src*="hcaptcha.com"], script[src*="hcaptcha.com"]')) {
     vendor = 'hcaptcha'; kind = 'hcaptcha';
-  } else if (html.includes('recaptcha') || document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]')) {
+  } else if (hasScriptOrFrame('.g-recaptcha, iframe[src*="recaptcha"], script[src*="recaptcha"]')) {
     vendor = 'google'; kind = 'recaptcha';
   } else if (url.includes('/sorry/') || lowBody.includes('unusual traffic from your computer network')) {
     vendor = 'google'; kind = 'google_sorry';
-  } else if (document.querySelector('altcha-widget, input[name="altcha"]') || html.includes('altcha-widget')) {
+  } else if (hasScriptOrFrame('altcha-widget, input[name="altcha"], script[src*="altcha"]')) {
     vendor = 'altcha'; kind = 'altcha';
-  } else if (document.querySelector('.frc-captcha, input[name="frc-captcha-response"], input[name="frc-captcha-solution"]') || html.includes('friendlycaptcha.com')) {
+  } else if (hasScriptOrFrame('.frc-captcha, input[name="frc-captcha-response"], input[name="frc-captcha-solution"], script[src*="friendlycaptcha"]')) {
     vendor = 'friendlycaptcha'; kind = 'friendly-captcha';
-  } else if (document.querySelector('cap-widget') || html.includes('<cap-widget')) {
+  } else if (hasScriptOrFrame('cap-widget')) {
     vendor = 'cap'; kind = 'cap';
   } else if (cfScript || hasWidget || managed) {
     vendor = 'cloudflare';
     kind = managed ? 'cf-managed' : 'turnstile';
-  } else if (html.includes('geo.captcha-delivery.com') || html.includes('datadome')) {
+  } else if (hasScriptOrFrame('iframe[src*="captcha-delivery.com"], script[src*="captcha-delivery.com"], script[src*="datadome"]')) {
     vendor = 'datadome'; kind = 'datadome';
-  } else if (html.includes('perimeterx') || html.includes('_pxhd')) {
+  } else if (hasScriptOrFrame('#px-captcha, script[src*="perimeterx"], script[src*="px-cdn"]')) {
     vendor = 'perimeterx'; kind = 'perimeterx';
   }
 

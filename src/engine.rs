@@ -312,15 +312,19 @@ impl EngineRouter {
                 let old_host = extract_host(&cur_url).map(|s| s.to_string());
                 if let Some(oh) = old_host {
                     if oh != nh && !cur_url.starts_with("about:") {
-                        if let Some(old_id) = ctrl.active_tab_id().await {
-                            let _ = ctrl
-                                .eval("(() => { try { window.onbeforeunload = null; document.querySelectorAll('video,audio').forEach(e => { e.pause(); e.removeAttribute('src'); e.load(); }); } catch(_) {} })()")
-                                .await;
-                            if ctrl.new_tab(Some("about:blank")).await.is_ok() {
-                                let _ = ctrl.close_tab(Some(&old_id)).await;
-                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        // v0.7.0: Atomically recycle Tier 3 BrowserContext via browser-level CDP
+                        // so Chromium deterministically reaps the previous origin's renderer, SW, and V8 heap.
+                        let _ = ctrl
+                            .eval("(() => { try { window.onbeforeunload = null; document.querySelectorAll('video,audio').forEach(e => { e.pause(); e.removeAttribute('src'); e.load(); }); } catch(_) {} })()")
+                            .await;
+                        if ctrl.recycle_browser_context().await.is_err() {
+                            if let Some(old_id) = ctrl.active_tab_id().await {
+                                if ctrl.new_tab(Some("about:blank")).await.is_ok() {
+                                    let _ = ctrl.close_tab(Some(&old_id)).await;
+                                }
                             }
                         }
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                     }
                 }
             }
