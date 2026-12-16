@@ -864,32 +864,42 @@ impl BrowserController {
     }
 
     /// Resolve `@12` or `[12]` semantic ref into `[data-mp-id="12"]`, or keep CSS selector as-is.
-    fn resolve_selector(target: &str) -> String {
-        let t = target.trim();
+    fn parse_mp_ref_id(target: &str) -> Option<&str> {
+        let mut t = target.trim();
+        if t.starts_with('[') && t.ends_with(']') && t.len() >= 2 {
+            t = &t[1..t.len() - 1];
+        }
         if let Some(rest) = t.strip_prefix('@') {
-            if rest.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
-                return format!(r#"[data-mp-id="{}"]"#, rest);
+            let digits = rest.strip_prefix('e').or_else(|| rest.strip_prefix('E')).unwrap_or(rest);
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                return Some(digits);
             }
         }
-        if t.starts_with('[') && t.ends_with(']') {
-            let inner = &t[1..t.len() - 1];
-            if inner.chars().all(|c| c.is_ascii_digit()) && !inner.is_empty() {
-                return format!(r#"[data-mp-id="{}"]"#, inner);
+        if let Some(rest) = t.strip_prefix('e').or_else(|| t.strip_prefix('E')) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return Some(rest);
             }
         }
-        t.to_string()
+        // Bare numeric inside brackets like [1]
+        if target.trim().starts_with('[')
+            && target.trim().ends_with(']')
+            && !t.is_empty()
+            && t.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(t);
+        }
+        None
+    }
+
+    fn resolve_selector(target: &str) -> String {
+        if let Some(id) = Self::parse_mp_ref_id(target) {
+            return format!(r#"[data-mp-id="{}"]"#, id);
+        }
+        target.trim().to_string()
     }
 
     fn is_mp_ref(target: &str) -> bool {
-        let t = target.trim();
-        if let Some(rest) = t.strip_prefix('@') {
-            return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
-        }
-        if t.starts_with('[') && t.ends_with(']') {
-            let inner = &t[1..t.len() - 1];
-            return !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit());
-        }
-        false
+        Self::parse_mp_ref_id(target).is_some()
     }
 
     async fn ensure_mp_ids_if_needed(&self, target: &str) {
@@ -1236,7 +1246,7 @@ impl BrowserController {
                 if (text) desc += ` "${text}"`;
                 if (val) desc += ` value="${val}"`;
                 if (href) desc += ` -> ${href}`;
-                items.push(desc);
+                items.push(`${desc} [e${id}]`);
                 id++;
             }
             const bodyText = (document.body ? (document.body.innerText || document.body.textContent || '') : '')
@@ -2187,4 +2197,23 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+#[cfg(test)]
+mod ref_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_all_element_ref_formats() {
+        for raw in ["@1", "[1]", "[@1]", "e1", "@e1", "[e1]", "E12", "[e12]"] {
+            assert!(BrowserController::is_mp_ref(raw), "expected mp ref for {}", raw);
+        }
+        assert_eq!(BrowserController::resolve_selector("@5"), r#"[data-mp-id="5"]"#);
+        assert_eq!(BrowserController::resolve_selector("e5"), r#"[data-mp-id="5"]"#);
+        assert_eq!(BrowserController::resolve_selector("[e5]"), r#"[data-mp-id="5"]"#);
+        assert_eq!(BrowserController::resolve_selector("[@5]"), r#"[data-mp-id="5"]"#);
+        assert_eq!(BrowserController::resolve_selector("button.submit"), "button.submit");
+        assert!(!BrowserController::is_mp_ref("button.submit"));
+        assert!(!BrowserController::is_mp_ref("email"));
+    }
 }

@@ -1,8 +1,8 @@
-# MoliPanda (`v0.7.1`)
+# MoliPanda (`v0.7.2`)
 
 **MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
-Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the optional system Chrome sidecar is disabled by default. Single compiled binary (**4.4 MB**; upgraded `moli v1.1.32-mp.3` engine is **113 MB** stripped and bundled directly in the `v0.7.1` release), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
+Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the optional system Chrome sidecar is disabled by default. Single compiled binary (**4.4 MB**; upgraded `moli v1.1.32-mp.3` engine is **113 MB** stripped and bundled directly in the `v0.7.2` release), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
 
 ---
 
@@ -509,7 +509,8 @@ molipanda doctor
 - `network_responses` — Context.dev-style wildcard (`*`) API/XHR/Fetch JSON response capture (`parse_json: true`)
 
 
-### Latest Release Highlights (`v0.7.1` + `moli v1.1.32-mp.3`)
+### Latest Release Highlights (`v0.7.2` + `moli v1.1.32-mp.3`)
+- **Zero-Key Rakazo JEV/DREX Bridge (`v0.7.2`)**: `tree` emits `[eN]` refs alongside `[@N]` and `click`/`fill` accept `eN`, `@eN`, `[eN]`, `[@N]`, `@N`, `[N]` — so adding your JEV/DREX key once in Rakazo Settings drives MoliPanda (`--no-llm`) with single-pass JEV/DREX action selection, prompt-injection screening, and cache-safe admission context pruning.
 - **First-Tab Isolated `BrowserContext` Teardown**: `switch_to_media()` creates a disposable isolated `BrowserContext` *before* the very first Tier 3 navigation and closes lingering `page` / `service_worker` / `shared_worker` targets on cross-site transitions. Live-verified on `youtube-home` (`587.4 MB`) -> `spotify` (`791.1 MB`) -> `twitch` (`653.9 MB`, **-137.2 MB**): **`leaked_yt_all = set()`**, **`leaked_yt_heavy = set()`**, **`leaked_sp_heavy = set()`**, auto-demote **`89.6 MB` PSS**, **`0` orphans**.
 - **Context.dev-Style `network_responses` (44th MCP Tool)**: Wildcard URL filtering + automatic JSON parsing of background API/XHR/Fetch responses without HTML parsing.
 - **Zero-Config Auto-GeoIP Timezone**: On UTC hosts with no `--timezone` flag, automatically resolves and caches (12h at `~/.cache/molipanda/tz_cache.json`) the egress IP's IANA timezone.
@@ -518,7 +519,8 @@ molipanda doctor
 - Full release notes: [`updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`](updates/v0.7.1-browsercontext-first-tab-and-network-responses.md)
 
 ### Detailed Architecture & Update Guides (`updates/`)
-- [`updates/README.md`](updates/README.md) — Release & guide index (through `v0.7.1`)
+- [`updates/README.md`](updates/README.md) — Release & guide index (through `v0.7.2`)
+- [`updates/v0.7.2-rakazo-jev-drex-bridge.md`](updates/v0.7.2-rakazo-jev-drex-bridge.md) — `v0.7.2` Zero-key Rakazo JEV/DREX & context pruning bridge
 - [`updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`](updates/v0.7.1-browsercontext-first-tab-and-network-responses.md) — `v0.7.1` + `moli v1.1.32-mp.3` changelog & live verification
 - [`updates/ARCHITECTURE.md`](updates/ARCHITECTURE.md) — Super-level 3-tier architecture, fallback state machine & module map
 - [`updates/v0.5.0-hybrid-engine.md`](updates/v0.5.0-hybrid-engine.md) — Complete `v0.5.0` changelog, env vars & verification

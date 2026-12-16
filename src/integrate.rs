@@ -121,7 +121,9 @@ fn write_opencode_config(bin: &str, mcp_args: &[String], http_port: Option<u16>)
 }
 
 fn print_rakazo(bin: &str, mcp_args: &[String], http_port: u16, headed: bool) {
-    println!("=== Rakazo (Drop-in Pure-Rust Browser MCP Server) ===");
+    println!("=== Rakazo (Drop-in Pure-Rust Browser MCP Server — Zero-Key JEV/DREX Compatible) ===");
+    println!("# Add your JEV/DREX key once in Rakazo Settings -> Service Credentials.");
+    println!("# MoliPanda runs with --no-llm and emits [eN] refs so Rakazo JEV/DREX drives action selection & context pruning directly.");
     println!("# Option A — Local stdio MCP (Settings -> MCP Servers -> Add Server -> stdio):");
     println!(
         "{}",
