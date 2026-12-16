@@ -1,6 +1,6 @@
 # MoliPanda (`v0.7.1`) — Complete LLM & AI Agent Reference
 
-> MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the Moli anti-detect Rust browser engine. Zero Node.js, zero Python runtime dependencies, ~5.5 MB single binary, 15.3 MB idle RAM, 41 ms cold start.
+> MoliPanda is a 100% pure-Rust AI browser controller, native MCP server (44 direct tools / 46 with Drex/Jev), built-in DevTools inspector, deterministic MoliScript replayer, and interactive headed live-view UI built on top of the upgraded Moli anti-detect Rust browser engine (`gogibeta/moli` `v1.1.32-mp.3`). Zero Node.js, zero Python runtime dependencies, 4.4 MB `molipanda` binary (113 MB stripped `moli` bundled in `v0.7.1` release), 15.3 MB idle RAM, 41 ms cold start.
 
 ## Core Capabilities Summary
 
@@ -141,7 +141,7 @@ Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `
 
 ## Zero-Key External Agents (OpenCode, Rakazo, Claude Code, Cursor)
 
-- **No API keys required inside MoliPanda**: Run `molipanda mcp` (or `molipanda mcp --no-llm`). When no internal model key is configured, `agent_task` and `decide` are automatically hidden from `tools/list` (36 direct tools) so external agents (OpenCode, Rakazo, Claude Code, Cursor — including OpenCode with Drex/Jev integrated) drive MoliPanda directly without dead tools.
+- **No API keys required inside MoliPanda**: Run `molipanda mcp` (or `molipanda mcp --no-llm`). When no internal model key is configured, `agent_task` and `decide` are automatically hidden from `tools/list` (44 direct tools) so external agents (OpenCode, Rakazo, Claude Code, Cursor — including OpenCode with Drex/Jev integrated) drive MoliPanda directly without dead tools.
 - **Universal Key Auto-Discovery**: Optionally reads `./.env`, `~/.config/molipanda/.env`, `~/.molipanda/.env`, and OpenCode's `~/.local/share/opencode/auth.json` (`nace`/`drex` -> `NACE_API_KEY`, `jev`/`typesafe` -> `JEV_API_KEY`, `webjev` -> `WEBJEV_API_KEY`, `openrouter` -> `OPENROUTER_API_KEY`) without ever overriding explicit env vars.
 - **Streamable HTTP MCP (Rakazo / Remote)**: `molipanda mcp --no-llm --port 8765 [--auth-token <TOKEN>]` serves `POST /mcp` (`202 Accepted` on notifications, `Mcp-Session-Id` per-tab isolation, CORS, optional `Authorization: Bearer`), `DELETE /mcp`, `GET /mcp` (`405`), and `GET /health` (`200 OK` JSON).
 - **One-Command Setup**: `molipanda integrate <opencode|rakazo|claude|cursor|all> [--headed] [--http-port 8765] [--write]`.
@@ -165,7 +165,7 @@ MoliPanda is a 100% pure-Rust multi-tier browser controller (zero Node.js, zero 
   - `--xvfb`, `--audio-sink`, `--native-window`, `--window-size <WxH>` (default `1280x720`), `--kiosk`
 - New Environment Variables:
   - `MOLIPANDA_ENGINE`, `MOLIPANDA_CHROME_BIN`, `MOLIPANDA_MEDIA_DOMAINS`, `MOLIPANDA_MAX_OLD_SPACE_MB` (default `256`), `MOLIPANDA_MEDIA_GPU` (`1` enables VA-API/GPU decode)
-- New MCP Tools (43 direct tools in zero-key mode; 45 with Drex/Jev):
+- Hybrid & Network MCP Tools (44 direct tools in zero-key mode; 46 with Drex/Jev):
   - `engine_status`: active tier, Tier 1/2/3 readiness, Xvfb `display`, `audio_monitor`, fallback history
   - `switch_engine`: live swap between `moli` and `media` (`shutdown_previous: true` frees Chromium RAM)
   - `meet_optimize`: mutes mic/cam, dismisses overlays, reports active decoded `<video>` tracks on Google Meet
@@ -173,8 +173,9 @@ MoliPanda is a 100% pure-Rust multi-tier browser controller (zero Node.js, zero 
   - `stream_start`: start Tier 2 `record`, `relay`, or `play` worker
   - `stream_stop`: stop Tier 2 worker by `id` or stop all
   - `stream_status`: list active Tier 2 workers and installed tools (`yt-dlp`, `ffmpeg`, `mpv`)
+  - `network_responses`: Context.dev-style wildcard (`*`) API/XHR/Fetch JSON response capture
 - Architecture & Update Guides:
-  - `updates/README.md`, `updates/ARCHITECTURE.md`, `updates/v0.5.0-hybrid-engine.md`, `updates/STREAMING_AND_MEET_GUIDE.md`, `updates/v0.4.7-opencode-rakazo.md`
+  - `updates/README.md`, `updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`, `updates/v0.7.0-browsercontext-teardown-and-speed.md`, `updates/v0.6.4-solver-cdp-teardown.md`, `updates/v0.6.3-creepjs-parity-and-teardown.md`, `updates/ARCHITECTURE.md`, `updates/v0.5.0-hybrid-engine.md`, `updates/STREAMING_AND_MEET_GUIDE.md`
 
 ## v0.6.0 Performance, RAM Auto-Reclaim & Stealth Flags
 
@@ -184,3 +185,15 @@ MoliPanda is a 100% pure-Rust multi-tier browser controller (zero Node.js, zero 
 - `MOLIPANDA_MEDIA_KEEP_ALIVE=1`: Keep Tier 3 Chromium alive across non-media navigations (default `0` auto-demotes back to Tier 1 Moli and reclaims Chromium RAM).
 - `solve_challenge`: Redacts raw tokens by default (`token_present`, `token_len`); pass `include_token: true` to return the raw token.
 - `wait`: Accepts both `ms` and `timeout_ms`.
+
+## v0.7.0 – v0.7.1 & Upgraded Engine (`moli v1.1.32-mp.3`)
+
+- **First-Tab Isolated `BrowserContext` Teardown (`src/engine.rs`, `src/cdp.rs`)**: `switch_to_media()` calls `recycle_browser_context()` *before* the first Tier 3 navigation so even the first tab starts in a disposable isolated `BrowserContext`, and closes lingering `page` / `service_worker` / `shared_worker` targets on cross-site switches. Verified live (`youtube-home` -> `spotify` -> `twitch`): `leaked_yt_all = set()`, `leaked_yt_heavy = set()`, `leaked_sp_heavy = set()`, Twitch `-137.2 MB` (`791.1 -> 653.9 MB`), auto-demote `89.6 MB` PSS, `0` orphans.
+- **Context.dev-Style `network_responses` MCP Tool (`src/cdp.rs`, `src/mcp.rs`)**: 44th MCP tool (`urls`, `limit` default 20/max 50, `max_body_chars` default 32000, `parse_json` default `true`). Captures background JSON/GraphQL/XHR/Fetch responses matching `*` wildcard URL patterns.
+- **Zero-Config Auto-GeoIP Timezone (`src/moli.rs`, `src/media_browser.rs`)**: Auto-resolves egress IP IANA timezone when host OS is UTC and `--timezone` / `MOLIPANDA_TIMEZONE` is unset; cached 12h at `~/.cache/molipanda/tz_cache.json` (`0ms` cached; `MOLIPANDA_AUTO_TZ=0` disables).
+- **Zero-Alloc Solver Probe & Clean `network_log` (`src/solver.rs`, `src/cdp.rs`)**: Replaced `innerHTML` probe with `document.querySelector(...)`; `0` `res_*` entries in `network_log`; structured `unavailable: true` on CDP `-32000`; `MOLIPANDA_SKIP_RUNTIME_ENABLE=1` optional stealth flag.
+- **Upgraded `gogibeta/moli` Engine (`v1.1.32-mp.3`, `113 MB` stripped, attached directly to `molipanda` `v0.7.1` release)**:
+  - Native `speechSynthesis.getVoices()`: 4 desktop `SpeechSynthesisVoice` objects (`Google US English` default) with `[native code]`.
+  - Native `Linux x86_64` / `1080 > 1048 > 963` geometry (`Screen.prototype.availHeight` `[native code]`) & native WebGL GPU + `16384` `MAX_TEXTURE_SIZE` (`[native code]`).
+  - CreepJS `25% like headless / 0% stealth / 0% headless`, `0` lies, `winSymbols: []`.
+- **Binary Size**: `molipanda-linux-x86_64` shrunk to **4.4 MB** (`opt-level = "z"` + `panic = "abort"` + LTO + strip).

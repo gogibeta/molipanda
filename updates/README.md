@@ -4,6 +4,7 @@ This folder tracks every major architectural upgrade, per-release changelog, and
 
 | Document | Purpose |
 |---|---|
+| [`v0.7.1-browsercontext-first-tab-and-network-responses.md`](./v0.7.1-browsercontext-first-tab-and-network-responses.md) | `v0.7.1` First-tab isolated `BrowserContext` Tier 3 teardown (`leaked_yt_all = set()`, `-137.2 MB` on Twitch, `0` orphans), Context.dev-style `network_responses` MCP tool (44th tool), zero-config Auto-GeoIP timezone, `4.4 MB` binary, and bundled `moli v1.1.32-mp.3` (`113 MB`, 4 native `speechSynthesis` voices) |
 | [`v0.7.0-browsercontext-teardown-and-speed.md`](./v0.7.0-browsercontext-teardown-and-speed.md) | `v0.7.0` Atomic browser-level `Target.disposeBrowserContext` cross-site Tier 3 teardown, zero-alloc solver probe (`0.173s` example / `0.995s` Wikipedia), clean `network_log`/`network_body` (`0` HN `res_*`, structured `-32000`), and `MOLIPANDA_SKIP_RUNTIME_ENABLE=1` |
 | [`v0.6.4-solver-cdp-teardown.md`](./v0.6.4-solver-cdp-teardown.md) | `v0.6.4` Instant hCaptcha/reCAPTCHA classification & fast-fail, CDP `Target.closeTarget` cross-site teardown, `network_log`/`network_body` dedup & clean `res_*` handling, zero `window` Symbol residue & native WebGL fast-path |
 | [`v0.6.3-creepjs-parity-and-teardown.md`](./v0.6.3-creepjs-parity-and-teardown.md) | `v0.6.3` CreepJS `25% / 0% / 0%` parity with CloakBrowser, cross-site Tier 3 renderer teardown, honest non-HeadlessChrome Tier 3 UA, native `TZ` Worker propagation, CDP buffer caps, `new_tab` routing & CAPTCHA fast-fail |

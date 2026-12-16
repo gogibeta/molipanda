@@ -2,7 +2,7 @@
 
 **MoliPanda** is a **100% pure-Rust AI browser controller, native MCP server (38 tools), built-in DevTools inspector, deterministic `MoliScript` recorder/replayer, and interactive headed live-view UI** built on top of the [Moli](https://github.com/nicola-dev/moli) anti-detect Rust browser engine.
 
-Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the optional system Chrome sidecar is disabled by default. Single compiled binary (~5.7 MB), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
+Zero Node.js. Zero Python runtime. No bundled Chromium/Playwright bloat — the optional system Chrome sidecar is disabled by default. Single compiled binary (**4.4 MB**; upgraded `moli v1.1.32-mp.3` engine is **113 MB** stripped and bundled directly in the `v0.7.1` release), **15.3 MB idle RAM**, **41 ms cold start**, and full support for **headless** and **headed** workflows simultaneously.
 
 ---
 
@@ -386,6 +386,7 @@ molipanda integrate all
 | 26 | `console_logs` | `level`, `limit` | Read DevTools console logs, uncaught JS exceptions, and auto-dismissed dialogs |
 | 27 | `network_log` | `filter`, `limit` | Inspect network requests (`filter`: `"api"`, `"error"`, status, or substring) |
 | 28 | `network_body` | `request_id` (req), `max_chars` | Read bounded XHR/Fetch/GraphQL response body for a `request_id` |
+| 29 | `network_responses` | `urls`, `limit`, `max_body_chars`, `parse_json` | Context.dev-style capture of background API/XHR/Fetch JSON responses matching `*` wildcard patterns |
 | 29 | `clear_devtools` | *(none)* | Clear DevTools console and network ring buffers |
 | 30 | `performance_metrics` | *(none)* | Get DCL, Load, FP, FCP, DOM node count, resource count, and JS heap MB |
 | 31 | `detect_challenge` | *(none)* | Detect CAPTCHA / verification vendor and Turnstile token state |
@@ -441,6 +442,12 @@ Supported `op` values: `goto`, `click`, `fill`, `type`, `press_key`, `scroll`, `
 | `MOLIPANDA_CHROME_BIN` | Explicit Chrome/Chromium path for the sidecar |
 | `MOLIPANDA_SIDECAR_PROFILE` | Persistent sidecar cookie profile (default: `~/.molipanda/sidecar-profile`) |
 | `MOLIPANDA_SIDECAR_CLEAN` | `1` clears the sidecar profile on the next launch |
+| `MOLIPANDA_TIMEZONE` | Explicit IANA timezone override (e.g. `America/New_York`) via CDP |
+| `MOLIPANDA_AUTO_TZ` | Auto-resolve egress IP IANA timezone on UTC hosts (`1` default, `0` disables; 12h cache) |
+| `MOLIPANDA_WAIT_UNTIL` | Navigation readiness (`domcontentloaded` default, `load`, `networkidle`, `commit`) |
+| `MOLIPANDA_BLOCK_TRACKERS` | `1` blocks common analytics/ad domains via CDP `Network.setBlockedURLs` |
+| `MOLIPANDA_MEDIA_KEEP_ALIVE` | `0` (default) auto-demotes Tier 3 Chromium back to Tier 1 Moli on non-media sites |
+| `MOLIPANDA_SKIP_RUNTIME_ENABLE` | `1` skips eager CDP `Runtime.enable` to eliminate `Runtime.consoleAPICalled` leak surface |
 
 ---
 
@@ -494,14 +501,25 @@ molipanda --engine media --native-window --window-size 1920x1080 mcp --no-llm
 molipanda doctor
 ```
 
-### New `v0.5.0` MCP Tools (43 direct tools in zero-key mode / 45 with Drex/Jev)
+### Hybrid & Network MCP Tools (44 direct tools in zero-key mode / 46 with Drex/Jev)
 - `engine_status` — inspect active tier, Tier 1/2/3 readiness, Xvfb `display`, `audio_monitor`, and fallback history
 - `switch_engine` — live swap between `moli` and `media` (migrates cookies, optionally shuts down Chromium to free RAM)
 - `meet_optimize` — mutes mic/cam, dismisses popups, and inspects live decoded `<video>` tracks on Google Meet
 - `stream_inspect` / `stream_start` / `stream_stop` / `stream_status` — Tier 2 zero-browser YouTube/HLS/MP4 control
+- `network_responses` — Context.dev-style wildcard (`*`) API/XHR/Fetch JSON response capture (`parse_json: true`)
+
+
+### Latest Release Highlights (`v0.7.1` + `moli v1.1.32-mp.3`)
+- **First-Tab Isolated `BrowserContext` Teardown**: `switch_to_media()` creates a disposable isolated `BrowserContext` *before* the very first Tier 3 navigation and closes lingering `page` / `service_worker` / `shared_worker` targets on cross-site transitions. Live-verified on `youtube-home` (`587.4 MB`) -> `spotify` (`791.1 MB`) -> `twitch` (`653.9 MB`, **-137.2 MB**): **`leaked_yt_all = set()`**, **`leaked_yt_heavy = set()`**, **`leaked_sp_heavy = set()`**, auto-demote **`89.6 MB` PSS**, **`0` orphans**.
+- **Context.dev-Style `network_responses` (44th MCP Tool)**: Wildcard URL filtering + automatic JSON parsing of background API/XHR/Fetch responses without HTML parsing.
+- **Zero-Config Auto-GeoIP Timezone**: On UTC hosts with no `--timezone` flag, automatically resolves and caches (12h at `~/.cache/molipanda/tz_cache.json`) the egress IP's IANA timezone.
+- **Upgraded `gogibeta/moli` Engine (`v1.1.32-mp.3`, `113 MB` stripped, bundled in `v0.7.1` release)**: Native `speechSynthesis.getVoices()` (4 desktop voices, `[native code]`), native `Linux x86_64` / `1080 > 1048 > 963` geometry (`[native code]`), native WebGL GPU + `MAX_TEXTURE_SIZE = 16384` (`[native code]`), CreepJS **`25% / 0% / 0%`** (`0` lies, `winSymbols: []`).
+- **4.4 MB Controller Binary**: `opt-level = "z"` + `panic = "abort"` + LTO + strip (`molipanda-linux-x86_64`).
+- Full release notes: [`updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`](updates/v0.7.1-browsercontext-first-tab-and-network-responses.md)
 
 ### Detailed Architecture & Update Guides (`updates/`)
-- [`updates/README.md`](updates/README.md) — Release & guide index
+- [`updates/README.md`](updates/README.md) — Release & guide index (through `v0.7.1`)
+- [`updates/v0.7.1-browsercontext-first-tab-and-network-responses.md`](updates/v0.7.1-browsercontext-first-tab-and-network-responses.md) — `v0.7.1` + `moli v1.1.32-mp.3` changelog & live verification
 - [`updates/ARCHITECTURE.md`](updates/ARCHITECTURE.md) — Super-level 3-tier architecture, fallback state machine & module map
 - [`updates/v0.5.0-hybrid-engine.md`](updates/v0.5.0-hybrid-engine.md) — Complete `v0.5.0` changelog, env vars & verification
 - [`updates/STREAMING_AND_MEET_GUIDE.md`](updates/STREAMING_AND_MEET_GUIDE.md) — Production YouTube & Google Meet → OBS/C++/FFmpeg streaming guide
